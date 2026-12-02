@@ -54,6 +54,7 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 | mammoth-1 (classifier; preview access) | 33K | ❌ | ❌ | $0.18 | $0.02 | — |
 | MiMo-V2.6-Pro | 1.0M | ✅ | ✅ | $0.43 | $0.00 | $0.87 |
 | MiMo-V2.6-Pro (flex) | 1.0M | ✅ | ✅ | $0.28 | $0.00 | $0.57 |
+| Neuralwatt Decision (classifier; preview access) | 33K | ❌ | ❌ | $0.18 | $0.02 | — |
 | Neuralwatt Flash | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
 | Neuralwatt Flash (flex) | 1.0M | ✅ | ✅ | $0.10 | $0.01 | $0.39 |
 | Neuralwatt Large | 1.0M | ✅ | ✅ | $2.00 | $0.20 | $10.00 |

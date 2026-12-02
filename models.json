@@ -426,6 +426,22 @@
     "hostedTools": false
   },
   {
+    "type": "classifier",
+    "api": "typesafe-system-one",
+    "id": "nw-decision",
+    "name": "Neuralwatt Decision",
+    "input": [
+      "text"
+    ],
+    "cost": {
+      "input": 0.18,
+      "output": 0,
+      "cacheRead": 0.018,
+      "cacheWrite": 0
+    },
+    "contextWindow": 32753
+  },
+  {
     "id": "nw-flash",
     "name": "Neuralwatt Flash",
     "reasoning": true,
