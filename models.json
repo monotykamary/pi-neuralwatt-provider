@@ -1,5 +1,22 @@
 [
   {
+    "type": "classifier",
+    "api": "typesafe-system-one",
+    "id": "bison-1",
+    "name": "bison-1",
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.18,
+      "output": 0,
+      "cacheRead": 0.018,
+      "cacheWrite": 0
+    },
+    "contextWindow": 65521
+  },
+  {
     "id": "deepseek-v4.1-flash",
     "name": "DeepSeek V4.1 Flash",
     "reasoning": true,
