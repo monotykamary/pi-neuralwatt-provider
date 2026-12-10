@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.20.0
+
+- Add cache-preserving Flex Tier support via `/neuralwatt service-tier <default|flex|flex-10|flex-35|flex-50>` (plus `--save`, `/neuralwatt settings`, `/neuralwatt status`, `--neuralwatt-service-tier`, `NEURALWATT_SERVICE_TIER`, and `serviceTier` in `neuralwatt.json`). Sends `service_tier` on Chat Completions and Responses requests without changing the model ID, reads authoritative `X-NW-Service-Tier` and `X-NW-Flex-Tier` response headers for per-tier discounts/telemetry/badges, activates the live flex queue ticker for `service_tier` requests, and raises the OpenAI client timeout past `flex-50`'s 1-hour wait ceiling.
+- Fix cached prompt token double-counting in `list_cost_usd` (`turnListCostUsd`) and `renderBillingMismatchProbe`, and gate writing `scripts/neuralwatt-billing-*.js` reprobe scripts behind `NEURALWATT_BILLING_PROBE=1` to prevent unbounded disk growth.
+- Upgrade Pi SDK development dependencies and offline compatibility tests to Pi **1.9.0** (preserving wildcard host peers), configure Neuralwatt classifier models with `compat: { imageInput: "images", sendImageOptInHeader: false }` for `bison-1` `/v1/systemone` image inputs, and read `architecture.input_modalities` and `metadata.capabilities.flex` in catalog transforms.
+- Fix stale retired-model test regressions (`kimi-k3` in `tests/thinking-levels.test.ts` and `clef-flash` in `scripts/test-pi-compat.mjs`) that blocked npm publishing, and switch `.github/workflows/sync-mcr.yml` to manual dispatch after upstream retired MCR.
+
 ## 1.19.15
 
 - Load the pi-ai compat stream runtime at the first request and the System One classifier providers at the first classify call. The provider and model catalog still register at load.
