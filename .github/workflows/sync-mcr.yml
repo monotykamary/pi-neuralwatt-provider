@@ -1,8 +1,9 @@
 name: Sync neuralwatt-mcr
 
+# Manual-only: upstream neuralwatt/neuralwatt-tools retired the Pi MCR
+# extension when the gateway retired MCR (#60). Keep workflow_dispatch in case
+# upstream restores it; chad-mcr-upstream.ts remains frozen for compatibility.
 on:
-  schedule:
-    - cron: "10 2 * * *" # 09:10 Asia/Ho_Chi_Minh
   workflow_dispatch:
 
 permissions:

@@ -246,7 +246,9 @@ function transformModel(apiModel) {
   const caps = meta.capabilities || {};
   const limits = meta.limits || {};
 
-  const hasVision = caps.vision === true;
+  const hasVision = Array.isArray(apiModel.architecture?.input_modalities)
+    ? apiModel.architecture.input_modalities.includes('image')
+    : caps.vision === true;
   const hasReasoning = caps.reasoning === true;
 
   // Input types
@@ -282,6 +284,7 @@ function transformModel(apiModel) {
     const { reasoning: _reasoning, maxTokens: _maxTokens, ...classifier } = model;
     return { ...classifier, type: 'classifier', api: 'typesafe-system-one' };
   }
+  if (typeof caps.flex === 'boolean') model.flex = caps.flex;
   if (typeof caps.hosted_tools === 'boolean') model.hostedTools = caps.hosted_tools;
 
   // Compat settings (only include non-default values)
@@ -498,7 +501,7 @@ function updateReadme(models) {
  * Keeps the full model spec (pricing, compat, vision) since these now come from the API.
  */
 function cleanModelForJson(model) {
-  const ALLOWED = ['type', 'api', 'id', 'name', 'reasoning', 'input', 'cost', 'contextWindow', 'maxTokens', 'compat', 'vision', 'thinkingLevelMap', 'hostedTools', 'samplingParams'];
+  const ALLOWED = ['type', 'api', 'id', 'name', 'reasoning', 'input', 'cost', 'contextWindow', 'maxTokens', 'compat', 'vision', 'thinkingLevelMap', 'flex', 'hostedTools', 'samplingParams'];
   const clean = {};
   for (const key of ALLOWED) {
     if (key in model) clean[key] = model[key];

@@ -19,7 +19,15 @@ afterEach(() => {
 async function start() {
   const { default: init } = await import("../index.js");
   let handler!: (args: string, ctx: unknown) => Promise<void>;
-  init({ on: vi.fn(), registerProvider: vi.fn(), registerCommand: (_name, command) => { handler = (args, ctx) => command.handler(args, ctx as Parameters<typeof command.handler>[1]); } } as Parameters<typeof init>[0]);
+  init({
+    on: vi.fn(),
+    registerProvider: vi.fn(),
+    registerCommand: (name, command) => {
+      if (name === "neuralwatt-settings") {
+        handler = (args, ctx) => command.handler(args, ctx as Parameters<typeof command.handler>[1]);
+      }
+    },
+  } as Parameters<typeof init>[0]);
   const notify = vi.fn();
   return { notify, edit: (select: (title: string, items: string[]) => string | undefined) => handler("", {
     mode: "rpc", hasUI: true, model: { provider: "other" }, ui: { select, notify, setWidget: vi.fn(), setStatus: vi.fn() },

@@ -2,16 +2,16 @@
 
 The provider follows the [Neuralwatt changelog](https://portal.neuralwatt.com/changelog) and authenticated [`/v1/models`](https://docs.neuralwatt.com/api/models). The bundled catalog is an offline snapshot; session startup refreshes it with your credentials, including enrolled preview models. Catalog refresh does not enroll you in a preview.
 
-## Clef decision models
+## Decision models (System One)
 
-Clef Flash is **not a chat model**. It uses `POST /v1/systemone`, not `/chat/completions` or `/responses`. Entries with `metadata.capabilities.task: "decision"` register as `type: "classifier"`, using pi's native System One implementation. They stay out of `/model` and chat model cycling. The current account-visible model is `neuralwatt/clef-flash`; other decision models will be discovered the same way.
+Decision models (`nw-decision`, `mammoth-1`, `bison-1`) are **not chat models**. They use `POST /v1/systemone`, not `/chat/completions` or `/responses`. Entries with `metadata.capabilities.task: "decision"` register as `type: "classifier"`, using pi's native System One implementation. They stay out of `/model` and chat model cycling. The recommended tracking alias is `neuralwatt/nw-decision`; other decision models are discovered the same way.
 
 Enable pi core's codemode with `"defaultTools": ["+codemode"]` in pi settings, then use its model API:
 
 ```js
-const clef = await models.getModelOfType("classifier", "neuralwatt", "clef-flash");
-if (!clef) return "Reload the provider and check Clef preview access.";
-const result = await models.classify(clef, {
+const decision = await models.getModelOfType("classifier", "neuralwatt", "nw-decision");
+if (!decision) return "Reload the provider and check Neuralwatt decision model access.";
+const result = await models.classify(decision, {
   state: { message: "The fix works perfectly, thanks!" },
   questions: {
     sentiment: {
@@ -92,7 +92,8 @@ No temperature/top-p defaults are forced: omit them to use Neuralwatt's model-re
 | `max_images` / `max_images_total` | Distinct `vision.maxImagesPerTurn` / `vision.maxImagesPerRequest`. Old cached catalogs are upgraded. The latest user message and subsequent tool results form the current turn; only its excess images are removed before whole-history FIFO/hysteresis applies. Most current models advertise 20/200; Gemma advertises 4/4. |
 | Larger context/output limits, new models, discounted flex pricing | Regenerated from authenticated metadata; curated `patch.json` and user overrides still win. |
 | Speed lanes | Select the existing `-speed` model ID. It may fall back to standard; actual `service_tier` is recorded in chat energy events. Speed bills on energy, not its catalog token estimate. [Guide](https://docs.neuralwatt.com/guides/speed-tier). |
-| Flex on Responses | `"api": "responses"` works with `-flex` IDs. Live streaming currently has keepalives but no energy/cost SSE comments, so the widget cannot report those requests' energy. |
+| Flex Tier (`service_tier`) | Use `/neuralwatt service-tier <flex\|flex-10\|flex-35\|flex-50\|default>` (or `serviceTier` in `neuralwatt.json` / `NEURALWATT_SERVICE_TIER` / `--neuralwatt-service-tier`) to send `service_tier` on standard models without switching model IDs or busting the prompt cache. Authoritative `X-NW-Service-Tier` and `X-NW-Flex-Tier` headers drive the footer badge and `EnergyEvent` telemetry. [Guide](https://docs.neuralwatt.com/guides/flex-tier). |
+| Flex on Responses | `"api": "responses"` works with `-flex` IDs and `service_tier`. Live streaming currently has keepalives but no energy/cost SSE comments, so the widget cannot report those requests' energy. |
 | Hosted Responses web search | The hosted-tool opt-in emits the documented flat function form. Callers may also use Responses `web_search` through `onPayload`; it is not injected by default. |
 | JSON support, strict tools, sampling/default fixes | Server-side fixes work through pi's existing transport. No model-specific workaround is needed. |
 | MiMo audio input | Upstream supports audio, but pi's current message input contract is text/image. This extension does not invent an incompatible audio attachment type. |

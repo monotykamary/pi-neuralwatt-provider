@@ -97,14 +97,15 @@ Each `turn_end` writes a `neuralwatt-energy` custom entry to the session JSONL:
     "sse_mcr_session_raw": { /* : mcr-session payload above */ },
     "sse_cost_raw": { /* : cost payload above */ },
 
-    // Derived per-request telemetry captured from SSE data chunks
+    // Derived per-request telemetry captured from SSE data chunks and headers
     // (present only when the stream declared a service_tier; the _est
     // fields are computed client-side, not upstream-verbatim)
     "service_tier": "flex",
+    "flex_tier": "flex-50",
     "usage_tokens": { "prompt": 17, "completion": 64, "cached_input": 0 },
     "queue_seconds": 350,
-    "flex_discount_pct_est": 35,
-    "consumed_cost_usd_est": 4.3e-05
+    "flex_discount_pct_est": 50,
+    "consumed_cost_usd_est": 5.6e-05
   }
 }
 ```
@@ -142,11 +143,12 @@ The tee reader additionally scans SSE `data:` lines (cheap regexes only; content
 
 | Field | How it's derived |
 |-------|------------------|
-| `service_tier` | `"service_tier"` on any content/usage chunk |
+| `service_tier` | `X-NW-Service-Tier` response header or `"service_tier"` on any content/usage chunk |
+| `flex_tier` | authoritative `X-NW-Flex-Tier` response header for named preview tiers (`flex-10`, `flex-35`, `flex-50`) |
 | `usage_tokens` | the final chunk's `usage` object (the one chunk we do parse), including `prompt_tokens_details.cached_tokens` |
 | `queue_seconds` | `created` of the first content-bearing chunk − `created` of the first heartbeat chunk (undefined when never queued) |
-| `flex_discount_pct_est` | fixed **35** — Neuralwatt pricing is **energy-based**; per the flex-tier docs the discount is a constant 0.65 multiplier on the charged amount ("today"; wait-time buckets with different discounts are on the roadmap) |
-| `consumed_cost_usd_est` | `charged / 0.65` — the standard-price equivalent for this request |
+| `flex_discount_pct_est` | derived from `X-NW-Flex-Tier` (`flex-10` → 10%, `flex-35` → 35%, `flex-50` → 50%) when present, else effective plain-Flex discount (35% default / measured) |
+| `consumed_cost_usd_est` | `charged / tierMultiplier` — the standard-price equivalent for this request (`0.90`, `0.65`, or `0.50`) |
 
 **Do not compare charged cost against token list prices.** `request_cost_usd` is derived from the energy pool the request ran in, not from token counts — the ratio vs token list prices swings wildly (observed 2%–98%) and is meaningless. An earlier revision divided the two and presented the result as a queue-scaled discount; it was wrong in both value and direction (a "−83%" badge was not "actually −17%" — under energy-based pricing it was never a discount measure at all; the true discount is −35% per the docs).
 
@@ -178,7 +180,7 @@ by the same effective multiplier.
 
 The footer energy line gains a sticky badge for the latest flex request: `flex −35% · queued ~6m05s` (progressively dropped to `flex −35%`, then hidden, before carbon compresses). A standard-tier turn clears the badge. Replay restores it latest-wins from `service_tier`/`flex_discount_pct_est`/`queue_seconds` on each entry (discount restored to the documented constant regardless of legacy derived values).
 
-The `neuralwatt:turn-energy` event payload gains `serviceTier` and `flexDiscountPctEst`.
+The `neuralwatt:turn-energy` event payload gains `serviceTier`, `flexTier`, and `flexDiscountPctEst`.
 
 ### Requested upstream fields (supersede the estimate when shipped)
 
@@ -187,16 +189,16 @@ Asked of upstream: explicit `consumed_cost_usd`, `discount_usd` / `flex_discount
 
 ### Live footer queue indicator
 
-While a `-flex` model's stream is in flight, the energy widget's flex badge
+While a `-flex` model's stream or a request with a Flex `service_tier` is in flight, the energy widget's flex badge
 switches to a live wait ticker rendered as a fixed-width m:ss clock
-(`flex queued 00:12`; when a previous flex turn exists in the session the
+(`flex queued 00:12` or `flex-50 queued 00:12`; when a previous flex turn exists in the session the
 full tier keeps its discount: `flex −35% · queued 02:05`, saturating at
 `99:59+`). It refreshes once a second after a 2s grace window (requests that
 start generating immediately never flicker a badge), appears even before the
 session's first completed turn, and clears when the stream settles. The clock
 must stay constant-width: a growing wait string would nudge the right side of
 the widget against its compression budget on every rollover. Detection keys
-off the model id suffix client-side — SSE heartbeats carry no `service_tier`,
+off either the model id suffix or the active `service_tier` client-side — SSE heartbeats carry no `service_tier`,
 so a queued flex request would otherwise be invisible until generation starts.
 
 ## Billed Cost Stays Widget-Only
@@ -206,9 +208,11 @@ cost. Committed `done` messages keep pi-ai's token list-priced `usage.cost` —
 pi's footer, session totals, and /stats stay token-priced; the billed amount
 renders only in this extension's energy widget (and the
 `neuralwatt:turn-energy` event). Each turn's energy entry carries both
-figures — `cost_usd` (billed) and `list_cost_usd` (the turn's usage-chunk
-tokens × model list price) — so the spread stays auditable per turn. When
-|list − billed| for a turn exceeds $0.01 the extension drops a runnable
+figures — `cost_usd` (billed) and `list_cost_usd` (the turn's uncached prompt
+tokens × input rate + completion tokens × output rate + cached prompt tokens
+× cache-read rate, matching pi's `calculateCost`) — so the spread stays
+auditable per turn. When `NEURALWATT_BILLING_PROBE=1` is set and
+|list − billed| for a turn exceeds $0.01, the extension drops a runnable
 reprobe (`scripts/neuralwatt-billing-<unix-ms>.js`, gitignored) that
 re-queries the same model and prints the live pair next to the recorded one.
 This reverses an earlier design that rewrote `usage.cost` in-stream with the

@@ -192,6 +192,11 @@ export interface NeuralwattConfig {
   // (mintty/Cygwin), whose cell-width tables disagree with the width math
   // and can wrap the full-width widget line. "unicode"/"ascii" force a set.
   glyphs: GlyphMode;
+  // Default request service_tier ("default" | "flex" | "flex-10" | "flex-35" | "flex-50").
+  // Setting a flex tier sends `service_tier` on chat/responses requests without
+  // changing the model ID, keeping the prompt cache warm. Overridable per session
+  // via `/neuralwatt service-tier <tier>`.
+  serviceTier?: ServiceTierSetting;
 }
 
 interface ModelOverride {
@@ -282,7 +287,61 @@ function parseBaseUrl(value: unknown): string | undefined {
 
 const DEFAULT_CONFIG: NeuralwattConfig = { energy: "widget", quota: "widget", mcr: "widget", carbon: "widget", hideOnOtherProvider: true, api: "chat-completions", glyphs: "auto" };
 
+export type FlexServiceTier = "flex" | "flex-10" | "flex-35" | "flex-50";
+export type ServiceTierSetting = "default" | FlexServiceTier;
+
+export const FLEX_SERVICE_TIERS: readonly FlexServiceTier[] = ["flex", "flex-10", "flex-35", "flex-50"] as const;
+
+export const FLEX_TIER_MULTIPLIERS: Record<FlexServiceTier, number> = {
+  "flex-10": 0.9,
+  "flex-35": 0.65,
+  flex: 0.65,
+  "flex-50": 0.5,
+};
+
+const FLEX_TIER_WAIT_CEILING_LABEL: Record<FlexServiceTier, string> = {
+  "flex-10": "60s",
+  "flex-35": "5m",
+  flex: "5m",
+  "flex-50": "1h",
+};
+
+// flex-50 holds up to 1 hour; openai-node defaults to 600s (10 min).
+const FLEX_50_TIMEOUT_MS = 3_900_000;
+
+export function isFlexServiceTier(value: unknown): value is FlexServiceTier {
+  return typeof value === "string" && Object.prototype.hasOwnProperty.call(FLEX_TIER_MULTIPLIERS, value);
+}
+
+/** Parse a user-supplied service tier into a canonical setting ("default" or a Flex tier). */
+export function parseServiceTier(value: unknown): ServiceTierSetting | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  if (!normalized) return undefined;
+  if (normalized === "default" || normalized === "standard" || normalized === "auto" || normalized === "off" || normalized === "none") {
+    return "default";
+  }
+  if (isFlexServiceTier(normalized)) return normalized;
+  return undefined;
+}
+
+function parseFlexServiceTier(value: unknown): FlexServiceTier | undefined {
+  if (typeof value !== "string") return undefined;
+  const normalized = value.trim().toLowerCase();
+  return isFlexServiceTier(normalized) ? normalized : undefined;
+}
+
+function isFlexModelId(modelId: string): boolean {
+  return /-flex(?:-(?:10|35|50))?$/.test(modelId);
+}
+
+function flexTierFromModelId(modelId: string): FlexServiceTier | undefined {
+  const match = /-(flex(?:-(?:10|35|50))?)$/.exec(modelId);
+  return match && isFlexServiceTier(match[1]) ? match[1] : undefined;
+}
+
 function parseConfig(raw: Record<string, unknown>): NeuralwattConfig {
+  const serviceTier = parseServiceTier(raw.serviceTier);
   return {
     energy: parseDisplayMode(raw.energy, "widget"),
     quota: parseDisplayMode(raw.quota, "widget"),
@@ -295,6 +354,7 @@ function parseConfig(raw: Record<string, unknown>): NeuralwattConfig {
     api: raw.api === "responses" ? "responses" : "chat-completions",
     storeResponses: typeof raw.storeResponses === "boolean" ? raw.storeResponses : true,
     glyphs: parseGlyphMode(raw.glyphs, "auto"),
+    ...(serviceTier !== undefined ? { serviceTier } : {}),
   };
 }
 
@@ -348,6 +408,7 @@ interface NeuralwattModel {
   id: string;
   name: string;
   reasoning?: boolean;
+  flex?: boolean;
   hostedTools?: boolean;
   samplingParams?: Record<string, unknown>;
   input: ("text" | "image")[];
@@ -517,6 +578,7 @@ export function buildModels(
     if (model.vision) {
       result.vision = model.vision;
     }
+    if (model.flex !== undefined) result.flex = model.flex;
     if (model.hostedTools !== undefined) result.hostedTools = model.hostedTools;
     if (model.samplingParams) result.samplingParams = model.samplingParams;
     return result;
@@ -590,7 +652,9 @@ export function transformApiModel(apiModel: any): NeuralwattModel | null {
   const caps = meta.capabilities || {};
   const limits = meta.limits || {};
 
-  const hasVision = caps.vision === true;
+  const hasVision = Array.isArray(apiModel.architecture?.input_modalities)
+    ? apiModel.architecture.input_modalities.includes("image")
+    : caps.vision === true;
   const hasReasoning = caps.reasoning === true;
 
   const inputTypes: ("text" | "image")[] = ["text"];
@@ -620,6 +684,7 @@ export function transformApiModel(apiModel: any): NeuralwattModel | null {
     const { reasoning: _reasoning, maxTokens: _maxTokens, ...classifier } = model;
     return { ...classifier, type: "classifier", api: "typesafe-system-one" };
   }
+  if (typeof caps.flex === "boolean") model.flex = caps.flex;
   if (typeof caps.hosted_tools === "boolean") model.hostedTools = caps.hosted_tools;
 
   const compat: NeuralwattModel["compat"] = {};
@@ -714,6 +779,7 @@ function mergeWithEmbedded(liveModels: NeuralwattModel[], embeddedModels: Neural
         },
         type: liveModel.type ?? embedded.type,
         api: liveModel.api ?? embedded.api,
+        ...(liveModel.flex !== undefined || embedded.flex !== undefined ? { flex: liveModel.flex ?? embedded.flex } : {}),
         hostedTools: liveModel.hostedTools ?? embedded.hostedTools,
         ...(liveModel.vision ? { vision: { ...embedded.vision, ...liveModel.vision } } : {}),
         maxTokens: liveModel.maxTokens ?? embedded.maxTokens,
@@ -841,20 +907,23 @@ interface EnergyEvent {
   sse_energy_raw?: Record<string, unknown>;
   sse_mcr_session_raw?: Record<string, unknown>;
   sse_cost_raw?: Record<string, unknown>;
-  // Derived per-request telemetry captured from SSE data chunks by the tee
-  // reader (the _est fields are computed client-side, not upstream-verbatim).
+  // Derived per-request telemetry captured from SSE data chunks and response
+  // headers (the _est fields are computed client-side, not upstream-verbatim).
   service_tier?: string;
+  // Named flex tier that actually served the request (from the authoritative
+  // `X-NW-Flex-Tier` response header, e.g. "flex-10", "flex-35", "flex-50").
+  flex_tier?: string;
   usage_tokens?: { prompt: number; completion: number; cached_input: number };
   queue_seconds?: number;
   flex_discount_pct_est?: number;
-  // Estimated consumed (standard-price) cost: charged / 0.65 per the flex
-  // pricing multiplier. Replaces the old token list-price estimate (charged
-  // cost is energy-derived, not token-derived, so token list math was
-  // meaningless).
+  // Estimated consumed (standard-price) cost: charged / tier multiplier per
+  // the flex pricing table (0.90 for flex-10, 0.65 for flex/flex-35, 0.50 for
+  // flex-50).
   consumed_cost_usd_est?: number;
 }
 
 const ENERGY_ENTRY_TYPE = "neuralwatt-energy";
+const SERVICE_TIER_ENTRY_TYPE = "neuralwatt-service-tier";
 const STATUS_KEY_ENERGY = "neuralwatt-energy";
 const STATUS_KEY_QUOTA = "neuralwatt-quota";
 const STATUS_KEY_MCR = "neuralwatt-mcr";
@@ -878,22 +947,47 @@ let pendingEnergyRaw: Record<string, unknown> | null = null;
 let pendingMcrSessionRaw: Record<string, unknown> | null = null;
 let pendingCostRaw: Record<string, unknown> | null = null;
 let pendingServiceTier: string | null = null;
+let pendingFlexTier: FlexServiceTier | null = null;
 let pendingUsage: TeeUsageTokens | null = null;
 // Flex queue wait estimate derived from server-side chunk `created`
 // timestamps (first content-bearing chunk − first heartbeat chunk), seconds.
 let pendingQueueSeconds: number | undefined;
 // Latest-turn flex telemetry for the footer badge (sticky, latest-wins like
 // MCR fp / grid id).
+let sessionFlexTier: FlexServiceTier | undefined;
 let sessionFlexDiscountPct: number | undefined;
 let sessionFlexQueueSeconds: number | undefined;
+// Session-scoped service_tier override set via `/neuralwatt service-tier`
+// (event-sourced per branch via `neuralwatt-service-tier` entries) and CLI flag.
+let sessionServiceTier: ServiceTierSetting | undefined;
+let flagServiceTier: ServiceTierSetting | undefined;
 let teeReader: Promise<void> | undefined;
 // Live in-flight flex queue indicator (left side of the energy widget): set
-// when a -flex model's stream starts, cleared when it settles. Reference-
-// counted because concurrent streams are possible; the sticky latest-turn
-// badge state above is untouched by this.
+// when a flex stream starts (either a -flex model or an active flex
+// service_tier), cleared when it settles. Reference-counted because concurrent
+// streams are possible; the sticky latest-turn badge state above is untouched.
 let liveFlexStreams = 0;
 let liveFlexStartedAt: number | null = null;
+let liveFlexTier: FlexServiceTier | undefined;
 let liveFlexTicker: ReturnType<typeof setInterval> | undefined;
+
+export function resolveServiceTierSource(): {
+  tier: ServiceTierSetting;
+  source: "session" | "flag" | "env" | "config" | "default";
+} {
+  if (sessionServiceTier !== undefined) return { tier: sessionServiceTier, source: "session" };
+  if (flagServiceTier !== undefined) return { tier: flagServiceTier, source: "flag" };
+  const fromEnv = parseServiceTier(process.env.NEURALWATT_SERVICE_TIER);
+  if (fromEnv !== undefined) return { tier: fromEnv, source: "env" };
+  if (config.serviceTier !== undefined) return { tier: config.serviceTier, source: "config" };
+  return { tier: "default", source: "default" };
+}
+
+/** Active Flex service_tier to send on outbound requests, or undefined for standard/default. */
+export function resolveEffectiveServiceTier(): FlexServiceTier | undefined {
+  const { tier } = resolveServiceTierSource();
+  return isFlexServiceTier(tier) ? tier : undefined;
+}
 let widgetGlyphClampNotified = false;
 let lastFooterCtx: { ui: any } | null = null;
 
@@ -958,7 +1052,7 @@ export function consumePendingMCR(): NWMCRRidge {
 
 // Exposed for testing
 export function getPendingState() {
-  return { pendingEnergyJoules, pendingCostUsd, teeReader, pendingEnergyRaw, pendingMcrSessionRaw, pendingCostRaw, pendingServiceTier, pendingUsage, pendingQueueSeconds };
+  return { pendingEnergyJoules, pendingCostUsd, teeReader, pendingEnergyRaw, pendingMcrSessionRaw, pendingCostRaw, pendingServiceTier, pendingFlexTier, pendingUsage, pendingQueueSeconds };
 }
 
 export function resetSessionState() {
@@ -972,16 +1066,21 @@ export function resetSessionState() {
   sessionGridId = null;
   sessionGridIntensity = undefined;
   sessionGridCarbonSource = undefined;
+  sessionFlexTier = undefined;
   sessionFlexDiscountPct = undefined;
   sessionFlexQueueSeconds = undefined;
+  sessionServiceTier = undefined;
+  flagServiceTier = undefined;
   pendingEnergyJoules = 0;
   pendingCostUsd = 0;
   pendingEnergyRaw = null;
   pendingMcrSessionRaw = null;
   pendingCostRaw = null;
   pendingServiceTier = null;
+  pendingFlexTier = null;
   pendingUsage = null;
   pendingQueueSeconds = undefined;
+  liveFlexTier = undefined;
   teeReader = undefined;
   // Also clear the bridge so stale data doesn't leak across tests
   const bridge = (globalThis as any)[NW_MCR_BRIDGE];
@@ -993,8 +1092,10 @@ export function resetSessionState() {
 }
 
 function replayEnergyEvents(ctx: any): void {
+  sessionFlexTier = undefined;
   sessionFlexDiscountPct = undefined;
   sessionFlexQueueSeconds = undefined;
+  sessionServiceTier = undefined;
   sessionEnergyJoules = 0;
   sessionCostUsd = 0;
   sessionMcrFp = null;
@@ -1006,19 +1107,27 @@ function replayEnergyEvents(ctx: any): void {
   sessionGridIntensity = undefined;
   sessionGridCarbonSource = undefined;
   for (const entry of ctx.sessionManager.getBranch()) {
+    if (entry.type === "custom" && entry.customType === SERVICE_TIER_ENTRY_TYPE && entry.data) {
+      const parsed = parseServiceTier(entry.data.service_tier);
+      if (parsed !== undefined) sessionServiceTier = parsed;
+      continue;
+    }
     if (entry.type === "custom" && entry.customType === ENERGY_ENTRY_TYPE && entry.data) {
       sessionEnergyJoules += entry.data.energy_joules || 0;
       sessionCostUsd += entry.data.cost_usd || 0;
       // Flex badge is latest-wins: restore from the most recent entry that
       // recorded a service tier; a standard-tier turn clears it.
       if (entry.data.service_tier === "flex") {
-        // Effective (measured-or-documented) flex discount; legacy entries
-        // may carry a derived estimate from the era when it was (incorrectly)
-        // computed from token list prices — never restore those.
-        sessionFlexDiscountPct = effectiveFlexDiscountPct();
+        // Restore named flex tier when recorded (e.g. flex-10/flex-35/flex-50);
+        // legacy entries without flex_tier fall back to the effective plain-flex
+        // discount rather than old broken token-list ratios.
+        const storedFlexTier = parseFlexServiceTier(entry.data.flex_tier);
+        sessionFlexTier = storedFlexTier;
+        sessionFlexDiscountPct = flexTierDiscountPct(storedFlexTier);
         sessionFlexQueueSeconds =
           typeof entry.data.queue_seconds === "number" ? entry.data.queue_seconds : undefined;
       } else if (typeof entry.data.service_tier === "string") {
+        sessionFlexTier = undefined;
         sessionFlexDiscountPct = undefined;
         sessionFlexQueueSeconds = undefined;
       }
@@ -1088,15 +1197,30 @@ function buildEnergyText(maxCols: number, glyphs: NwGlyphs = UNICODE_GLYPHS): st
   const hasEnergy = sessionEnergyJoules > 0 || sessionCostUsd > 0;
   const hasMCR = config.mcr !== "off" && sessionMcrFp !== null;
   const hasCarbon = config.carbon !== "off" && sessionCarbonGrams > 0;
+  const configuredFlexTier = resolveEffectiveServiceTier();
+  const liveTierLabel = liveFlexTier && liveFlexTier !== "flex" ? liveFlexTier : "flex";
 
   if (!hasEnergy && !hasMCR) {
-    // Nothing recorded yet — but a flex request may be waiting in the queue:
-    // show the live ticker even before the session's first completed turn.
-    if (liveFlexStartedAt === null) return undefined;
-    const elapsed = liveFlexElapsedSeconds(liveFlexStartedAt, Date.now());
-    return elapsed === undefined
-      ? undefined
-      : flexLiveTiers(elapsed, sessionFlexDiscountPct !== undefined ? effectiveFlexDiscountPct() : undefined, glyphs)[0];
+    // Nothing recorded yet — but a flex request may be waiting in the queue
+    // (show the live ticker), or the user may have an active flex service_tier
+    // configured for the next turn (show it so the tier stays visible).
+    if (liveFlexStartedAt !== null) {
+      const elapsed = liveFlexElapsedSeconds(liveFlexStartedAt, Date.now());
+      if (elapsed !== undefined) {
+        return flexLiveTiers(
+          elapsed,
+          sessionFlexDiscountPct !== undefined ? flexTierDiscountPct(sessionFlexTier) : undefined,
+          glyphs,
+          liveTierLabel,
+        )[0];
+      }
+    }
+    if (configuredFlexTier !== undefined) {
+      return termVisWidth(configuredFlexTier) <= maxCols
+        ? configuredFlexTier
+        : truncateAnsi(configuredFlexTier, maxCols, glyphs.ellipsis);
+    }
+    return undefined;
   }
 
   // Energy string levels
@@ -1141,21 +1265,32 @@ function buildEnergyText(maxCols: number, glyphs: NwGlyphs = UNICODE_GLYPHS): st
 
   // Flex badge tiers. While a flex stream is in flight this switches to a
   // live wait ticker (full tier keeps the previous turn's discount). At rest:
-  // effective discount + queue wait of the latest flex request
-  // ("flex −82% · queued ~6m05s" → "flex −82%" → dropped). Most auxiliary
-  // segment — dropped after MCR but before carbon.
+  // served tier + effective discount + queue wait of the latest flex request
+  // ("flex-50 −50% · queued ~1m05s" → "flex-50 −50%" → dropped), or the
+  // configured service_tier pill ("flex-50") before a flex turn completes.
+  // Most auxiliary segment — dropped after MCR but before carbon.
   const flexTiers: string[] = [];
   const liveWait = liveFlexStartedAt !== null
     ? liveFlexElapsedSeconds(liveFlexStartedAt, Date.now())
     : undefined;
   if (liveWait !== undefined) {
-    flexTiers.push(...flexLiveTiers(liveWait, sessionFlexDiscountPct !== undefined ? effectiveFlexDiscountPct() : undefined, glyphs));
+    flexTiers.push(
+      ...flexLiveTiers(
+        liveWait,
+        sessionFlexDiscountPct !== undefined ? flexTierDiscountPct(sessionFlexTier) : undefined,
+        glyphs,
+        liveTierLabel,
+      ),
+    );
   } else if (sessionFlexDiscountPct !== undefined) {
-    const pctTag = `flex ${glyphs.minus}${effectiveFlexDiscountPct()}%`;
+    const label = sessionFlexTier && sessionFlexTier !== "flex" ? sessionFlexTier : "flex";
+    const pctTag = `${label} ${glyphs.minus}${flexTierDiscountPct(sessionFlexTier)}%`;
     const q = sessionFlexQueueSeconds && sessionFlexQueueSeconds > 0
       ? ` ${glyphs.middot} queued ${formatQueueWait(sessionFlexQueueSeconds)}`
       : "";
     flexTiers.push(`${pctTag}${q}`, pctTag, "");
+  } else if (configuredFlexTier !== undefined) {
+    flexTiers.push(configuredFlexTier, "");
   } else {
     flexTiers.push("");
   }
@@ -1803,8 +1938,12 @@ function refreshLiveFlexBadge(): void {
   }
 }
 
-function markLiveFlexStream(): void {
-  if (liveFlexStreams++ > 0) return; // concurrent flex streams: keep the first start
+function markLiveFlexStream(tier?: FlexServiceTier): void {
+  if (liveFlexStreams++ > 0) {
+    if (tier && (!liveFlexTier || liveFlexTier === "flex")) liveFlexTier = tier;
+    return; // concurrent flex streams: keep the first start
+  }
+  liveFlexTier = tier;
   liveFlexStartedAt = Date.now();
   liveFlexTicker = setInterval(refreshLiveFlexBadge, 1000);
   (liveFlexTicker as unknown as { unref?: () => void }).unref?.();
@@ -1815,6 +1954,7 @@ function stopLiveFlexStream(): void {
   if (liveFlexStreams > 0) liveFlexStreams--;
   if (liveFlexStreams > 0) return;
   liveFlexStartedAt = null;
+  liveFlexTier = undefined;
   if (liveFlexTicker !== undefined) {
     clearInterval(liveFlexTicker);
     liveFlexTicker = undefined;
@@ -2010,22 +2150,37 @@ export interface TeeUsageTokens {
 }
 
 // Flex pricing per the official flex-tier docs
-// (https://portal.neuralwatt.com/docs/guides/flex-tier): charged = consumed ×
-// pricing multiplier; today flex is a fixed 35% off standard (0.65). Charged
-// cost is ENERGY-derived, not token-derived, so it cannot be derived from —
-// or compared against — token list prices (a previous revision did exactly
-// that and surfaced meaningless 2–98% numbers). Wait-time buckets with
-// different discounts are on the provider's roadmap; when that ships the
-// measured derivation below starts reporting the real mix automatically while
-// this constant remains the no/low-data fallback.
+// (https://docs.neuralwatt.com/guides/flex-tier): charged = consumed ×
+// pricing multiplier. Plain Flex (`flex` / `flex-35`) is 35% off standard
+// (0.65); named preview tiers add `flex-10` (10% off, 0.90) and `flex-50`
+// (50% off, 0.50). Charged cost is ENERGY-derived, not token-derived, so it
+// cannot be derived from — or compared against — token list prices. When a
+// named `X-NW-Flex-Tier` header is present its documented multiplier applies
+// directly; plain flex uses the account's measured multiplier when available
+// or falls back to 0.65.
 export const FLEX_PRICING_MULTIPLIER = 0.65;
 export const FLEX_DISCOUNT_PCT = Math.round((1 - FLEX_PRICING_MULTIPLIER) * 100);
 
+/** Pricing multiplier for a served flex tier (named tier wins over blended account average). */
+export function flexTierMultiplier(flexTier?: string | null): number {
+  const named = parseFlexServiceTier(flexTier);
+  if (named === "flex-10" || named === "flex-35" || named === "flex-50") {
+    return FLEX_TIER_MULTIPLIERS[named];
+  }
+  return effectiveFlexMultiplier();
+}
+
+/** Discount percentage (0–99) for a served flex tier. */
+export function flexTierDiscountPct(flexTier?: string | null): number {
+  const m = flexTierMultiplier(flexTier);
+  return Math.max(0, Math.min(99, Math.round((1 - m) * 100)));
+}
+
 // Estimated consumed (standard-price equivalent) cost of a flex request.
-// Uses the measured multiplier when account usage provides enough flex kWh
-// to derive it, else the documented constant.
-export function flexConsumedCostUsdEst(chargedUsd: number): number | undefined {
-  return chargedUsd > 0 ? chargedUsd / effectiveFlexMultiplier() : undefined;
+// Uses the served named tier's multiplier when known, else the measured
+// account multiplier or the documented constant.
+export function flexConsumedCostUsdEst(chargedUsd: number, flexTier?: string | null): number | undefined {
+  return chargedUsd > 0 ? chargedUsd / flexTierMultiplier(flexTier) : undefined;
 }
 
 function effectiveFlexMultiplier(): number {
@@ -2073,7 +2228,7 @@ export function deriveFlexMultiplier(
   const rows = (byModel.products ?? byModel.models ?? []) as Array<{ requested_model?: string; model?: string; energy_kwh?: number }>;
   for (const row of rows) {
     const name = row.requested_model ?? row.model ?? "";
-    if (name.endsWith("-flex") && typeof row.energy_kwh === "number") flexKwh += row.energy_kwh;
+    if (isFlexModelId(name) && typeof row.energy_kwh === "number") flexKwh += row.energy_kwh;
   }
   if (flexKwh < FLEX_MEASURE_MIN_KWH) return undefined;
   if (flexKwh >= consumed) return undefined; // flex can't exceed total consumption
@@ -2133,23 +2288,40 @@ export function formatLiveWait(seconds: number): string {
 }
 
 // Progressive-disclosure tiers for the live (in-flight) flex badge.
-export function flexLiveTiers(elapsedSeconds: number, previousDiscountPct?: number, glyphs: NwGlyphs = UNICODE_GLYPHS): string[] {
+export function flexLiveTiers(
+  elapsedSeconds: number,
+  previousDiscountPct?: number,
+  glyphs: NwGlyphs = UNICODE_GLYPHS,
+  tierLabel = "flex",
+): string[] {
   const wait = formatLiveWait(elapsedSeconds);
-  const waitTag = `flex queued ${wait}`;
+  const waitTag = `${tierLabel} queued ${wait}`;
   const full = previousDiscountPct !== undefined
-    ? `flex ${glyphs.minus}${previousDiscountPct}% ${glyphs.middot} queued ${wait}`
+    ? `${tierLabel} ${glyphs.minus}${previousDiscountPct}% ${glyphs.middot} queued ${wait}`
     : waitTag;
   return full === waitTag ? [waitTag, ""] : [full, waitTag, ""];
 }
 
 // Debug/test accessor: live flex queue indicator state.
-export function liveFlexQueueState(): { streams: number; startedAt: number | null } {
-  return { streams: liveFlexStreams, startedAt: liveFlexStartedAt };
+export function liveFlexQueueState(): { streams: number; startedAt: number | null; tier?: FlexServiceTier } {
+  return liveFlexTier !== undefined
+    ? { streams: liveFlexStreams, startedAt: liveFlexStartedAt, tier: liveFlexTier }
+    : { streams: liveFlexStreams, startedAt: liveFlexStartedAt };
 }
 
 // ─── SSE Comment Reader ──────────────────────────────────────────────────────
 
-export async function readEnergyFromTee(body: ReadableStream<Uint8Array>, signal?: AbortSignal): Promise<void> {
+export async function readEnergyFromTee(
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+  initialMeta?: { serviceTier?: string | null; flexTier?: string | null },
+): Promise<void> {
+  if (!signal?.aborted && initialMeta) {
+    const headerServiceTier = initialMeta.serviceTier?.trim();
+    if (headerServiceTier && !pendingServiceTier) pendingServiceTier = headerServiceTier;
+    const headerFlexTier = parseFlexServiceTier(initialMeta.flexTier);
+    if (headerFlexTier) pendingFlexTier = headerFlexTier;
+  }
   const reader = body.getReader();
   // Cancelling one tee branch may wait for the SDK branch to finish. Close our
   // reader immediately, but never await that shared-source cancellation.
@@ -2368,9 +2540,35 @@ async function forwardEvents(
 }
 
 // A turn whose billed (energy-derived) cost diverges from the token list
-// price by more than this many dollars gets a runnable reprobe script
-// dropped under scripts/ (see appendTmpScript below).
+// price by more than this many dollars can emit a runnable reprobe script
+// under scripts/ when opted in via NEURALWATT_BILLING_PROBE=1.
 export const BILLING_LIST_MISMATCH_THRESHOLD_USD = 0.01;
+
+/**
+ * Compute the token list-price equivalent (USD) for a turn from its usage
+ * token counts and per-million model rates.
+ *
+ * `prompt` is the provider's total prompt tokens, which already includes
+ * `cachedInput`. Charging only the uncached remainder (`Math.max(0, prompt - cached)`)
+ * at `cost.input` and `cachedInput` at `cost.cacheRead` matches pi's own
+ * `calculateCost` and avoids double-counting the cached prefix.
+ */
+export function turnListCostUsd(
+  usage: TeeUsageTokens | null | undefined,
+  cost: { input?: number; output?: number; cacheRead?: number } | null | undefined,
+): number | undefined {
+  if (!cost || !usage) return undefined;
+  const prompt = usage.prompt ?? 0;
+  const completion = usage.completion ?? 0;
+  if (prompt <= 0 && completion <= 0) return undefined;
+  const cached = usage.cachedInput ?? 0;
+  const uncachedPrompt = Math.max(0, prompt - cached);
+  return (
+    uncachedPrompt * (cost.input ?? 0) +
+    completion * (cost.output ?? 0) +
+    cached * (cost.cacheRead ?? 0)
+  ) / 1e6;
+}
 
 /** Write a gitignored temp script under scripts/, next to this file. Never throws. */
 export function appendTmpScript(filename: string, contents: string): void {
@@ -2450,7 +2648,7 @@ const list = Array.isArray(modelsFile) ? modelsFile : (modelsFile.models ?? Obje
 const cost = list.find((m) => m.id === MODEL)?.cost;
 const cached = u.prompt_tokens_details?.cached_tokens ?? 0;
 const listUsd = cost
-  ? ((u.prompt_tokens ?? 0) * cost.input + (u.completion_tokens ?? 0) * cost.output + cached * (cost.cacheRead ?? 0)) / 1e6
+  ? (Math.max(0, (u.prompt_tokens ?? 0) - cached) * cost.input + (u.completion_tokens ?? 0) * cost.output + cached * (cost.cacheRead ?? 0)) / 1e6
   : null;
 
 console.log(JSON.stringify({
@@ -2485,14 +2683,20 @@ export function streamNeuralwatt(
     );
   }
 
-  // The flex queue badge comes up when a -flex stream starts and clears when
-  // it settles, so it also covers the first request's runtime load.
-  const isFlexModel = String(model.id).endsWith("-flex");
+  // The flex queue badge comes up when a flex stream starts — either a -flex*
+  // model alias or a standard model running with a flex `service_tier` — and
+  // clears when it settles, covering the first request's runtime load too.
+  const modelId = String(model.id);
+  const isSpeedModel = modelId.endsWith("-speed");
+  const requestedServiceTier = isSpeedModel ? undefined : resolveEffectiveServiceTier();
+  const isFlexModel = isFlexModelId(modelId);
+  const isFlexRequest = isFlexModel || (requestedServiceTier !== undefined && model.flex !== false);
+  const activeLiveTier = requestedServiceTier ?? flexTierFromModelId(modelId);
   const runtime = streamRuntime;
   if (runtime) {
-    const inner = startNeuralwattStream(runtime, apiKey, model, context, options);
-    if (!isFlexModel) return inner;
-    markLiveFlexStream();
+    const inner = startNeuralwattStream(runtime, apiKey, model, context, options, requestedServiceTier);
+    if (!isFlexRequest) return inner;
+    markLiveFlexStream(activeLiveTier);
     return wrapStreamPassthrough(inner, stopLiveFlexStream);
   }
 
@@ -2501,10 +2705,10 @@ export function streamNeuralwatt(
   // providers do.
   const startedAt = Date.now();
   const out = new ForwardingEventStream();
-  if (isFlexModel) markLiveFlexStream();
-  const onSettled = isFlexModel ? stopLiveFlexStream : undefined;
+  if (isFlexRequest) markLiveFlexStream(activeLiveTier);
+  const onSettled = isFlexRequest ? stopLiveFlexStream : undefined;
   loadStreamRuntime()
-    .then((loaded) => startNeuralwattStream(loaded, apiKey, model, context, options))
+    .then((loaded) => startNeuralwattStream(loaded, apiKey, model, context, options, requestedServiceTier))
     .then(
       (inner) => forwardEvents(out, inner, onSettled),
       (error) => {
@@ -2540,6 +2744,7 @@ function startNeuralwattStream(
   model: any,
   context: any,
   options?: SimpleStreamOptions,
+  requestedServiceTier?: FlexServiceTier,
 ): AssistantMessageEventStream {
   const { clampThinkingLevel, streamOpenAICompletions, streamOpenAIResponses } = runtime;
   const transformedContext = transformContextForImageLimits(context, model.vision);
@@ -2577,9 +2782,15 @@ function startNeuralwattStream(
   const hasExtraKwargs =
     !!extraKwargs && typeof extraKwargs === "object" && Object.keys(extraKwargs).length > 0;
   const hostedTools = config.hostedTools;
-  const onPayload = hasExtraKwargs || userOnPayload || (hostedTools && typeof hostedTools === "object")
+  const onPayload = requestedServiceTier !== undefined || hasExtraKwargs || userOnPayload || (hostedTools && typeof hostedTools === "object")
     ? async (params: any, mdl: any) => {
       let p = params;
+      // Inject `service_tier` before userOnPayload so callers can observe or
+      // override it per request, while keeping `model` unchanged to preserve
+      // server-side prompt caching (docs.neuralwatt.com/guides/flex-tier).
+      if (requestedServiceTier !== undefined && p && typeof p === "object" && p.service_tier === undefined) {
+        p = { ...p, service_tier: requestedServiceTier };
+      }
       if (userOnPayload) {
         const next = await userOnPayload(p, mdl);
         if (next !== undefined) p = next;
@@ -2613,14 +2824,31 @@ function startNeuralwattStream(
     const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     if (!response.body || !(url.includes("/chat/completions") || url.includes("/responses"))) return response;
 
+    // X-NW-Service-Tier reports the broad served tier ("flex", "standard",
+    // "speed"); X-NW-Flex-Tier is the authoritative header for named preview
+    // tiers ("flex-10", "flex-35", "flex-50") since response bodies stay "flex".
+    const headerServiceTier = response.headers.get("x-nw-service-tier");
+    const headerFlexTier = response.headers.get("x-nw-flex-tier");
     const [bodyForSdk, bodyForEnergy] = response.body.tee();
-    trackTeeReader(readEnergyFromTee(bodyForEnergy, streamOptions.signal));
+    trackTeeReader(
+      readEnergyFromTee(bodyForEnergy, streamOptions.signal, {
+        serviceTier: headerServiceTier,
+        flexTier: headerFlexTier,
+      }),
+    );
     return new Response(bodyForSdk, {
       headers: response.headers,
       status: response.status,
       statusText: response.statusText,
     });
   };
+
+  // flex-50 can hold up to 1 hour; raise openai-node's 600s default timeout
+  // unless the caller supplied an explicit timeoutMs.
+  const flexTimeoutOption =
+    requestedServiceTier === "flex-50" && (streamOptions as any).timeoutMs === undefined
+      ? { timeoutMs: FLEX_50_TIMEOUT_MS }
+      : {};
 
   let inner: AssistantMessageEventStream;
   if (useResponses) {
@@ -2649,6 +2877,7 @@ function startNeuralwattStream(
     };
     inner = streamOpenAIResponses(neuralwattModel, transformedContext, {
       ...streamOptions,
+      ...flexTimeoutOption,
       fetch: energyFetch,
       reasoningEffort,
       apiKey,
@@ -2657,6 +2886,7 @@ function startNeuralwattStream(
   } else {
     inner = streamOpenAICompletions(neuralwattModel, transformedContext, {
       ...streamOptions,
+      ...flexTimeoutOption,
       fetch: energyFetch,
       reasoningEffort,
       apiKey,
@@ -2695,7 +2925,18 @@ export function makeProviderConfig(models: NeuralwattModel[] = getStaleModels())
     apiKey: "$NEURALWATT_API_KEY",
     api: "neuralwatt" as const,
     models: models.map((model): ProviderModelConfig => model.type === "classifier"
-      ? { ...model, type: "classifier" }
+      ? {
+          type: "classifier",
+          api: (model.api ?? "typesafe-system-one") as "typesafe-system-one",
+          id: model.id,
+          name: model.name,
+          input: model.input,
+          cost: model.cost,
+          contextWindow: model.contextWindow,
+          // Neuralwatt /v1/systemone accepts base64 data URIs in `images`
+          // (not TypeSafe's experimental `assets` + opt-in header).
+          compat: { imageInput: "images", sendImageOptInHeader: false },
+        }
       : { ...model, type: "chat", reasoning: model.reasoning ?? false, maxTokens: model.maxTokens ?? model.contextWindow }),
     classifiers: { "typesafe-system-one": { classify: classifySystemOne } },
     streamSimple: streamNeuralwatt,
@@ -2766,6 +3007,11 @@ export default function (pi: ExtensionAPI) {
 
   pi.registerProvider("neuralwatt", makeProviderConfig());
 
+  pi.registerFlag?.("neuralwatt-service-tier", {
+    description: "Neuralwatt request service_tier (default, flex, flex-10, flex-35, flex-50)",
+    type: "string",
+  });
+
   // Revalidate in background on session_start
   pi.on("session_start", async (_event, ctx) => {
     revalidateAbort?.abort();
@@ -2774,6 +3020,7 @@ export default function (pi: ExtensionAPI) {
     const signal = revalidateAbort.signal;
     config = loadConfig();
     resetSessionState();
+    flagServiceTier = parseServiceTier(pi.getFlag?.("neuralwatt-service-tier"));
     cachedQuota = null;
     // Bust the stale-models cache so a user-edited neuralwatt.json (e.g. toggled
     // modelOverrides) takes effect this session instead of serving the
@@ -2895,12 +3142,14 @@ export default function (pi: ExtensionAPI) {
         const modelCost = activeModel?.cost;
         probeModelId = activeModel?.id ?? "unknown";
         if (modelCost && pendingUsage && ((pendingUsage.prompt ?? 0) > 0 || (pendingUsage.completion ?? 0) > 0)) {
-          listCostUsd =
-            ((pendingUsage.prompt ?? 0) * (modelCost.input ?? 0) +
-              (pendingUsage.completion ?? 0) * (modelCost.output ?? 0) +
-              (pendingUsage.cachedInput ?? 0) * (modelCost.cacheRead ?? 0)) /
-            1e6;
-          entry.list_cost_usd = Number(listCostUsd.toFixed(9));
+          // `prompt` is the provider's total prompt tokens, which already
+          // includes the cached subset. Charging all of them at the uncached
+          // rate and then charging the cached ones again at the cache-read
+          // rate double-counts the cache-hit prefix and inflates the list
+          // figure by cached x input. pi's own calculateCost treats usage.input
+          // as uncached only, and so must this.
+          listCostUsd = turnListCostUsd(pendingUsage, modelCost);
+          if (listCostUsd !== undefined) entry.list_cost_usd = Number(listCostUsd.toFixed(9));
         }
       } catch {
         // Stale ctx.model getter mid-teardown: skip list pricing for this turn.
@@ -2919,16 +3168,21 @@ export default function (pi: ExtensionAPI) {
           };
         }
         if (pendingServiceTier === "flex") {
-          // Fixed per the flex-tier docs (0.65 multiplier → 35% off). The
-          // charged amount is energy-derived; do not compare it to token list
-          // prices. Consumed (standard-equivalent) cost is recoverable by
-          // dividing by the multiplier.
-          entry.flex_discount_pct_est = effectiveFlexDiscountPct();
-          const consumed = flexConsumedCostUsdEst(pendingCostUsd);
+          // Charged cost is energy-derived; do not compare it to token list
+          // prices. When X-NW-Flex-Tier names a bucket (flex-10/flex-35/flex-50)
+          // its documented multiplier applies directly; otherwise fall back to
+          // the account's measured-or-documented plain-flex multiplier (0.65).
+          const servedFlexTier = pendingFlexTier ?? undefined;
+          if (servedFlexTier) entry.flex_tier = servedFlexTier;
+          const discountPct = flexTierDiscountPct(servedFlexTier);
+          entry.flex_discount_pct_est = discountPct;
+          const consumed = flexConsumedCostUsdEst(pendingCostUsd, servedFlexTier);
           if (consumed !== undefined) entry.consumed_cost_usd_est = consumed;
-          sessionFlexDiscountPct = effectiveFlexDiscountPct();
+          sessionFlexTier = servedFlexTier;
+          sessionFlexDiscountPct = discountPct;
           sessionFlexQueueSeconds = pendingQueueSeconds;
         } else {
+          sessionFlexTier = undefined;
           sessionFlexDiscountPct = undefined;
           sessionFlexQueueSeconds = undefined;
         }
@@ -2936,9 +3190,13 @@ export default function (pi: ExtensionAPI) {
       pi.appendEntry(ENERGY_ENTRY_TYPE, entry);
       sessionEnergyJoules += pendingEnergyJoules;
       sessionCostUsd += pendingCostUsd;
-      // |list − billed| > 1¢: drop a runnable reprobe under scripts/ so the
-      // divergence can be re-measured live. Skipped under vitest.
+      // |list − billed| > 1¢: opt-in runnable reprobe under scripts/ so billing
+      // divergence can be re-measured live without unbounded disk growth in
+      // installed packages (energy billing intentionally diverges from token list
+      // prices, especially under flex-50 or Speed lanes). Set
+      // NEURALWATT_BILLING_PROBE=1 to enable.
       if (
+        process.env.NEURALWATT_BILLING_PROBE === "1" &&
         listCostUsd !== undefined &&
         Math.abs(listCostUsd - pendingCostUsd) > BILLING_LIST_MISMATCH_THRESHOLD_USD &&
         !process.env.VITEST
@@ -2974,6 +3232,7 @@ export default function (pi: ExtensionAPI) {
         energyJoules: pendingEnergyJoules,
         turnIndex,
         serviceTier: entry.service_tier,
+        flexTier: entry.flex_tier,
         flexDiscountPctEst: entry.flex_discount_pct_est,
       });
 
@@ -2983,10 +3242,11 @@ export default function (pi: ExtensionAPI) {
       pendingMcrSessionRaw = null;
       pendingCostRaw = null;
     }
-    // Data-chunk telemetry is cleared unconditionally: a flex request aborted
-    // mid-queue leaves tier/queue set without any energy/cost, and must not
-    // leak into the next request's entry.
+    // Data-chunk / header telemetry is cleared unconditionally: a flex request
+    // aborted mid-queue leaves tier/queue set without any energy/cost, and must
+    // not leak into the next request's entry.
     pendingServiceTier = null;
+    pendingFlexTier = null;
     pendingUsage = null;
     pendingQueueSeconds = undefined;
     // Retry a missing startup snapshot without delaying this turn, and share
@@ -3055,177 +3315,467 @@ export default function (pi: ExtensionAPI) {
     return true;
   }
 
-  pi.registerCommand("neuralwatt-settings", {
-    description: "Configure Neuralwatt: preserved thinking per model + energy/quota/MCR/carbon display",
-    async handler(_args, ctx) {
-      if (ctx.mode !== "tui") {
-        if (!ctx.hasUI) {
-          ctx.ui.notify("/neuralwatt-settings requires a UI (TUI or GUI).", "error");
-          return;
-        }
-        const guiItems: any[] = [
-          { id: "preserved-thinking", label: "Preserved thinking", current: "configure" },
-          { id: "energy", label: "Energy display", current: config.energy, values: ["widget", "statusbar", "off"] },
-          { id: "quota", label: "Quota display", current: config.quota, values: ["widget", "statusbar", "off"] },
-          { id: "mcr", label: "MCR display", current: config.mcr, values: ["widget", "statusbar", "off"] },
-          { id: "carbon", label: "Carbon display", current: config.carbon, values: ["widget", "statusbar", "off"] },
-          { id: "hideOnOtherProvider", label: "Hide on other provider", current: config.hideOnOtherProvider ? "true" : "false", values: ["true", "false"] },
-        ];
-        const pick = await ctx.ui.select(
-          "Neuralwatt settings \u2014 pick a setting",
-          guiItems.map((i) => `${i.label}: ${i.current}`),
-        );
-        if (pick === undefined) return;
-        const item = guiItems.find((i) => pick.startsWith(`${i.label}:`));
-        if (!item) return;
-        if (item.id === "preserved-thinking") {
-          const fresh = collectPreserveState();
-          if (fresh.length === 0) {
-            ctx.ui.notify("No models support preserved thinking.", "info");
-            return;
-          }
-          const modelPick = await ctx.ui.select(
-            "Preserved thinking \u2014 pick a model",
-            fresh.map((e) => `${e.name}: ${e.preserved ? "Preserve Thinking" : "Clear Thinking"}`),
-          );
-          if (modelPick === undefined) return;
-          const entry = fresh.find((e) => modelPick.startsWith(`${e.name}:`));
-          if (!entry) return;
-          const v = await ctx.ui.select(entry.name, ["Preserve Thinking", "Clear Thinking"]);
-          if (v === undefined) return;
-          if (!applyPreserveSetting(ctx, entry, v === "Preserve Thinking")) return;
-        } else {
-          const v = await ctx.ui.select(item.label, item.values);
-          if (v === undefined) return;
-          if (!applySettings(ctx, (raw) => { raw[item.id] = item.id === "hideOnOtherProvider" ? v === "true" : v; })) return;
-          updateEnergyStatus(ctx);
-          ctx.ui.notify(`${item.label} set to ${v}.`, "info");
-        }
-        ctx.ui.notify("Run /neuralwatt-settings again for more.", "info");
+  // ─── /neuralwatt: service-tier control (cache-preserving Flex) ────────────
+  // Sends `service_tier` ("flex", "flex-10", "flex-35", "flex-50") on outbound
+  // requests while keeping the model ID unchanged so pi does not bust the
+  // server-side prompt cache (https://docs.neuralwatt.com/guides/flex-tier).
+
+  const SERVICE_TIER_OPTIONS: ReadonlyArray<{
+    value: ServiceTierSetting;
+    label: string;
+    description: string;
+  }> = [
+    { value: "default", label: "default", description: "Model default (standard tier; omit service_tier)" },
+    { value: "flex", label: "flex", description: "Plain Flex (35% off, up to 5m wait; works everywhere)" },
+    { value: "flex-10", label: "flex-10", description: "Named Flex preview (10% off, up to 60s wait)" },
+    { value: "flex-35", label: "flex-35", description: "Named Flex preview (35% off, up to 5m wait)" },
+    { value: "flex-50", label: "flex-50", description: "Named Flex preview (50% off, up to 1h wait)" },
+  ];
+
+  function describeServiceTierChoice(tier: ServiceTierSetting): string {
+    if (tier === "default") return "default (standard)";
+    const discount = Math.round((1 - FLEX_TIER_MULTIPLIERS[tier]) * 100);
+    const ceiling = FLEX_TIER_WAIT_CEILING_LABEL[tier];
+    const previewNote = tier === "flex-10" || tier === "flex-50"
+      ? "; limited preview — unenrolled accounts run as flex-35"
+      : "";
+    return `${tier} (${discount}% off, up to ${ceiling} wait${previewNote})`;
+  }
+
+  function serviceTierModelNote(ctx: ExtensionContext, tier: ServiceTierSetting): string | undefined {
+    let activeModel: any;
+    try {
+      activeModel = ctx.model;
+    } catch {
+      return undefined;
+    }
+    if (!activeModel) return undefined;
+    if (activeModel.provider !== PROVIDER_ID) {
+      return `Applies to Neuralwatt models (current model is ${activeModel.provider}/${activeModel.id}).`;
+    }
+    const id = String(activeModel.id);
+    if (tier === "default" && isFlexModelId(id)) {
+      const baseId = id.replace(/-flex(?:-(?:10|35|50))?$/, "");
+      return `Note: ${id} is a Flex alias and always runs on Flex — switch to ${baseId} for standard tier.`;
+    }
+    if (isFlexServiceTier(tier)) {
+      if (id.endsWith("-speed")) {
+        const baseId = id.replace(/-speed$/, "");
+        return `Note: ${id} is a Speed lane model (service_tier is not sent to -speed aliases) — switch to ${baseId} for Flex.`;
+      }
+      if (activeModel.flex === false) {
+        return `Note: ${id} does not advertise Flex support and will run at standard tier.`;
+      }
+    }
+    return undefined;
+  }
+
+  function formatServiceTierStatus(ctx: ExtensionContext): string {
+    const { tier, source } = resolveServiceTierSource();
+    const parts = [`Service tier: ${describeServiceTierChoice(tier)} (source: ${source})`];
+    if (sessionFlexTier) {
+      parts.push(`Last served flex tier: ${sessionFlexTier} (−${flexTierDiscountPct(sessionFlexTier)}%)`);
+    } else if (sessionFlexDiscountPct !== undefined) {
+      parts.push(`Last served tier: flex (−${sessionFlexDiscountPct}%)`);
+    }
+    const note = serviceTierModelNote(ctx, tier);
+    if (note) parts.push(note);
+    return parts.join(" · ");
+  }
+
+  function applyServiceTierSelection(
+    ctx: ExtensionContext,
+    tier: ServiceTierSetting,
+    saveGlobally: boolean,
+  ): boolean {
+    if (saveGlobally) {
+      const saved = applySettings(ctx, (raw) => {
+        if (tier === "default") delete raw.serviceTier;
+        else raw.serviceTier = tier;
+      });
+      if (!saved) return false;
+    }
+    sessionServiceTier = tier;
+    pi.appendEntry?.(SERVICE_TIER_ENTRY_TYPE, { service_tier: tier });
+    // Clear stale previous-turn flex badge when switching away from flex or to
+    // a different named tier so the footer reflects the newly chosen tier right away.
+    const nextFlexLabel = tier === "default" ? undefined : tier;
+    const prevFlexLabel = sessionFlexTier ?? (sessionFlexDiscountPct !== undefined ? "flex" : undefined);
+    if (nextFlexLabel !== prevFlexLabel) {
+      sessionFlexTier = undefined;
+      sessionFlexDiscountPct = undefined;
+      sessionFlexQueueSeconds = undefined;
+    }
+    updateEnergyStatus(ctx);
+    const scope = saveGlobally ? "for this session and saved as default" : "for this session";
+    const cacheNote = isFlexServiceTier(tier) ? " Model ID unchanged (prompt cache preserved)." : "";
+    const modelNote = serviceTierModelNote(ctx, tier);
+    const suffix = modelNote ? ` ${modelNote}` : "";
+    ctx.ui.notify(`Neuralwatt service tier set to ${describeServiceTierChoice(tier)} ${scope}.${cacheNote}${suffix}`, "info");
+    return true;
+  }
+
+  async function pickServiceTierInteractive(ctx: ExtensionContext): Promise<void> {
+    if (!ctx.hasUI) {
+      ctx.ui.notify(
+        `${formatServiceTierStatus(ctx)}. Usage: /neuralwatt service-tier <default|flex|flex-10|flex-35|flex-50> [--save]`,
+        "info",
+      );
+      return;
+    }
+    const { tier: current } = resolveServiceTierSource();
+    const choices = SERVICE_TIER_OPTIONS.map((opt) =>
+      `${opt.value}${opt.value === current ? " (current)" : ""} — ${opt.description}`,
+    );
+    const pick = await ctx.ui.select("Neuralwatt service tier (keeps model ID / prompt cache)", choices);
+    if (pick === undefined) return;
+    const selected = parseServiceTier(pick.split(/\s+/)[0]);
+    if (!selected) return;
+    applyServiceTierSelection(ctx, selected, false);
+  }
+
+  async function openSettingsUi(ctx: ExtensionContext): Promise<void> {
+    if (ctx.mode !== "tui") {
+      if (!ctx.hasUI) {
+        ctx.ui.notify("/neuralwatt-settings requires a UI (TUI or GUI).", "error");
         return;
       }
-      const { SettingsList, Container } = await loadPiTui();
-      const { getSettingsListTheme, DynamicBorder } = await loadPiAgent();
+      const guiItems: any[] = [
+        { id: "serviceTier", label: "Service tier (default)", current: config.serviceTier ?? "default", values: ["default", "flex", "flex-10", "flex-35", "flex-50"] },
+        { id: "preserved-thinking", label: "Preserved thinking", current: "configure" },
+        { id: "energy", label: "Energy display", current: config.energy, values: ["widget", "statusbar", "off"] },
+        { id: "quota", label: "Quota display", current: config.quota, values: ["widget", "statusbar", "off"] },
+        { id: "mcr", label: "MCR display", current: config.mcr, values: ["widget", "statusbar", "off"] },
+        { id: "carbon", label: "Carbon display", current: config.carbon, values: ["widget", "statusbar", "off"] },
+        { id: "hideOnOtherProvider", label: "Hide on other provider", current: config.hideOnOtherProvider ? "true" : "false", values: ["true", "false"] },
+      ];
+      const pick = await ctx.ui.select(
+        "Neuralwatt settings \u2014 pick a setting",
+        guiItems.map((i) => `${i.label}: ${i.current}`),
+      );
+      if (pick === undefined) return;
+      const item = guiItems.find((i) => pick.startsWith(`${i.label}:`));
+      if (!item) return;
+      if (item.id === "preserved-thinking") {
+        const fresh = collectPreserveState();
+        if (fresh.length === 0) {
+          ctx.ui.notify("No models support preserved thinking.", "info");
+          return;
+        }
+        const modelPick = await ctx.ui.select(
+          "Preserved thinking \u2014 pick a model",
+          fresh.map((e) => `${e.name}: ${e.preserved ? "Preserve Thinking" : "Clear Thinking"}`),
+        );
+        if (modelPick === undefined) return;
+        const entry = fresh.find((e) => modelPick.startsWith(`${e.name}:`));
+        if (!entry) return;
+        const v = await ctx.ui.select(entry.name, ["Preserve Thinking", "Clear Thinking"]);
+        if (v === undefined) return;
+        if (!applyPreserveSetting(ctx, entry, v === "Preserve Thinking")) return;
+      } else if (item.id === "serviceTier") {
+        const v = await ctx.ui.select(item.label, item.values);
+        if (v === undefined) return;
+        const parsed = parseServiceTier(v);
+        if (!parsed) return;
+        if (!applySettings(ctx, (raw) => {
+          if (parsed === "default") delete raw.serviceTier;
+          else raw.serviceTier = parsed;
+        })) return;
+        updateEnergyStatus(ctx);
+        const shadowNote = sessionServiceTier !== undefined && sessionServiceTier !== parsed
+          ? ` (session override ${sessionServiceTier} is still active — run /neuralwatt service-tier ${parsed} to change this session)`
+          : "";
+        ctx.ui.notify(`Default service tier set to ${parsed}.${shadowNote}`, "info");
+      } else {
+        const v = await ctx.ui.select(item.label, item.values);
+        if (v === undefined) return;
+        if (!applySettings(ctx, (raw) => { raw[item.id] = item.id === "hideOnOtherProvider" ? v === "true" : v; })) return;
+        updateEnergyStatus(ctx);
+        ctx.ui.notify(`${item.label} set to ${v}.`, "info");
+      }
+      ctx.ui.notify("Run /neuralwatt-settings again for more.", "info");
+      return;
+    }
+    const { SettingsList, Container } = await loadPiTui();
+    const { getSettingsListTheme, DynamicBorder } = await loadPiAgent();
 
-      await ctx.ui.custom((_tui, theme, _kb, done) => {
-        const border = () => new DynamicBorder((s: string) => theme.fg("border", s));
-        // SettingsList left-aligns the value column after the widest label (capped
-        // at 30 cols). A label wider than 30 shifts that row's value out of
-        // alignment, so cap model-name labels.
-        const truncateLabel = (s: string) => (s.length > 30 ? s.slice(0, 27) + "..." : s);
+    await ctx.ui.custom((_tui, theme, _kb, done) => {
+      const border = () => new DynamicBorder((s: string) => theme.fg("border", s));
+      // SettingsList left-aligns the value column after the widest label (capped
+      // at 30 cols). A label wider than 30 shifts that row's value out of
+      // alignment, so cap model-name labels.
+      const truncateLabel = (s: string) => (s.length > 30 ? s.slice(0, 27) + "..." : s);
 
-        const items: any[] = [
-          {
-            id: "preserved-thinking",
-            label: "Preserved thinking ›",
-            description: "Per-model Preserve Thinking / Clear Thinking (full-history reasoning). Preserve Thinking keeps all turns' reasoning; Clear Thinking lets the template drop older reasoning (saves tokens, can hurt multi-turn recall / cause overthinking).",
-            currentValue: "configure",
-            submenu: (_currentValue: string, subDone: (v?: string) => void) => {
-              // Re-read state on each open so toggles from a previous visit (which
-              // wrote neuralwatt.json + refreshed config) are reflected — a snapshot
-              // captured at panel-open time would show stale values after a toggle.
-              const fresh = collectPreserveState();
-              const subItems = fresh.map((e) => ({
-                id: `preserve:${e.id}`,
-                label: truncateLabel(e.name),
-                description: `${e.id} — Preserve Thinking keeps full reasoning history across turns; Clear Thinking lets the template drop older reasoning (saves tokens, can hurt multi-turn recall / cause overthinking).`,
-                currentValue: e.preserved ? "Preserve Thinking" : "Clear Thinking",
-                values: ["Preserve Thinking", "Clear Thinking"],
-              }));
-              const subList = new SettingsList(
-                subItems,
-                Math.min(subItems.length + 2, 15),
-                getSettingsListTheme(),
-                (id: string, newValue: string) => {
-                  const modelId = id.slice("preserve:".length);
-                  const entry = fresh.find((p) => p.id === modelId);
-                  if (!entry) return;
-                  applyPreserveSetting(ctx, entry, newValue === "Preserve Thinking");
-                },
-                () => subDone(),
-                { enableSearch: true },
-              );
-              // The outer container's borders already frame the panel; return the
-              // list directly so we don't render a second border pair.
-              return subList;
-            },
+      const items: any[] = [
+        {
+          id: "serviceTier",
+          label: "Service tier",
+          description: "Default request service_tier ('default' = standard; 'flex'/'flex-10'/'flex-35'/'flex-50' send service_tier without changing model ID, preserving prompt cache). Override per session with /neuralwatt service-tier.",
+          currentValue: config.serviceTier ?? "default",
+          values: ["default", "flex", "flex-10", "flex-35", "flex-50"],
+        },
+        {
+          id: "preserved-thinking",
+          label: "Preserved thinking ›",
+          description: "Per-model Preserve Thinking / Clear Thinking (full-history reasoning). Preserve Thinking keeps all turns' reasoning; Clear Thinking lets the template drop older reasoning (saves tokens, can hurt multi-turn recall / cause overthinking).",
+          currentValue: "configure",
+          submenu: (_currentValue: string, subDone: (v?: string) => void) => {
+            // Re-read state on each open so toggles from a previous visit (which
+            // wrote neuralwatt.json + refreshed config) are reflected — a snapshot
+            // captured at panel-open time would show stale values after a toggle.
+            const fresh = collectPreserveState();
+            const subItems = fresh.map((e) => ({
+              id: `preserve:${e.id}`,
+              label: truncateLabel(e.name),
+              description: `${e.id} — Preserve Thinking keeps full reasoning history across turns; Clear Thinking lets the template drop older reasoning (saves tokens, can hurt multi-turn recall / cause overthinking).`,
+              currentValue: e.preserved ? "Preserve Thinking" : "Clear Thinking",
+              values: ["Preserve Thinking", "Clear Thinking"],
+            }));
+            const subList = new SettingsList(
+              subItems,
+              Math.min(subItems.length + 2, 15),
+              getSettingsListTheme(),
+              (id: string, newValue: string) => {
+                const modelId = id.slice("preserve:".length);
+                const entry = fresh.find((p) => p.id === modelId);
+                if (!entry) return;
+                applyPreserveSetting(ctx, entry, newValue === "Preserve Thinking");
+              },
+              () => subDone(),
+              { enableSearch: true },
+            );
+            // The outer container's borders already frame the panel; return the
+            // list directly so we don't render a second border pair.
+            return subList;
           },
-          {
-            id: "energy",
-            label: "Energy display",
-            description: "Where energy/cost is shown: dedicated below-editor line, status bar, or hidden",
-            currentValue: config.energy,
-            values: ["widget", "statusbar", "off"],
-          },
-          {
-            id: "quota",
-            label: "Quota display",
-            description: "Where plan/quota is shown. 'off' also skips the /v1/quota fetch",
-            currentValue: config.quota,
-            values: ["widget", "statusbar", "off"],
-          },
-          {
-            id: "mcr",
-            label: "MCR display",
-            description: "Where MCR (context-reuse) info is shown",
-            currentValue: config.mcr,
-            values: ["widget", "statusbar", "off"],
-          },
-          {
-            id: "carbon",
-            label: "Carbon display",
-            description: "Where session CO₂ emissions (energy line) and the fleet grid/region badge (quota line) are shown",
-            currentValue: config.carbon,
-            values: ["widget", "statusbar", "off"],
-          },
-          {
-            id: "glyphs",
-            label: "Glyphs",
-            description: "Footer glyph set. 'auto' degrades to ASCII on legacy terminals (mintty/Cygwin), whose cell-width tables can wrap the full-width widget line",
-            currentValue: config.glyphs,
-            values: ["auto", "unicode", "ascii"],
-          },
-          {
-            id: "hideOnOtherProvider",
-            label: "Hide on other provider",
-            description: "Hide all Neuralwatt display when a non-Neuralwatt model is active",
-            currentValue: config.hideOnOtherProvider ? "true" : "false",
-            values: ["true", "false"],
-          },
-        ];
+        },
+        {
+          id: "energy",
+          label: "Energy display",
+          description: "Where energy/cost is shown: dedicated below-editor line, status bar, or hidden",
+          currentValue: config.energy,
+          values: ["widget", "statusbar", "off"],
+        },
+        {
+          id: "quota",
+          label: "Quota display",
+          description: "Where plan/quota is shown. 'off' also skips the /v1/quota fetch",
+          currentValue: config.quota,
+          values: ["widget", "statusbar", "off"],
+        },
+        {
+          id: "mcr",
+          label: "MCR display",
+          description: "Where MCR (context-reuse) info is shown",
+          currentValue: config.mcr,
+          values: ["widget", "statusbar", "off"],
+        },
+        {
+          id: "carbon",
+          label: "Carbon display",
+          description: "Where session CO₂ emissions (energy line) and the fleet grid/region badge (quota line) are shown",
+          currentValue: config.carbon,
+          values: ["widget", "statusbar", "off"],
+        },
+        {
+          id: "glyphs",
+          label: "Glyphs",
+          description: "Footer glyph set. 'auto' degrades to ASCII on legacy terminals (mintty/Cygwin), whose cell-width tables can wrap the full-width widget line",
+          currentValue: config.glyphs,
+          values: ["auto", "unicode", "ascii"],
+        },
+        {
+          id: "hideOnOtherProvider",
+          label: "Hide on other provider",
+          description: "Hide all Neuralwatt display when a non-Neuralwatt model is active",
+          currentValue: config.hideOnOtherProvider ? "true" : "false",
+          values: ["true", "false"],
+        },
+      ];
 
-        const container = new Container();
-        container.addChild(border());
+      const container = new Container();
+      container.addChild(border());
 
-        const settingsList = new SettingsList(
-          items,
-          Math.min(items.length + 2, 15),
-          getSettingsListTheme(),
-          (id: string, newValue: string) => {
-            if (id === "energy" || id === "quota" || id === "mcr" || id === "carbon" || id === "hideOnOtherProvider" || id === "glyphs") {
-              if (applySettings(ctx, (raw) => { raw[id] = id === "hideOnOtherProvider" ? newValue === "true" : newValue; })) {
-                updateEnergyStatus(ctx);
+      const settingsList = new SettingsList(
+        items,
+        Math.min(items.length + 2, 15),
+        getSettingsListTheme(),
+        (id: string, newValue: string) => {
+          if (id === "serviceTier") {
+            const parsed = parseServiceTier(newValue);
+            if (!parsed) return;
+            if (applySettings(ctx, (raw) => {
+              if (parsed === "default") delete raw.serviceTier;
+              else raw.serviceTier = parsed;
+            })) {
+              updateEnergyStatus(ctx);
+              if (sessionServiceTier !== undefined && sessionServiceTier !== parsed) {
+                ctx.ui.notify(
+                  `Default service tier set to ${parsed} (session override ${sessionServiceTier} is still active — run /neuralwatt service-tier ${parsed} to change this session).`,
+                  "info",
+                );
               }
             }
-          },
-          () => done(undefined),
-          { enableSearch: true },
-        );
-        container.addChild(settingsList);
-        container.addChild(border());
+          } else if (id === "energy" || id === "quota" || id === "mcr" || id === "carbon" || id === "hideOnOtherProvider" || id === "glyphs") {
+            if (applySettings(ctx, (raw) => { raw[id] = id === "hideOnOtherProvider" ? newValue === "true" : newValue; })) {
+              updateEnergyStatus(ctx);
+            }
+          }
+        },
+        () => done(undefined),
+        { enableSearch: true },
+      );
+      container.addChild(settingsList);
+      container.addChild(border());
 
-        return {
-          render(width: number) {
-            return container.render(width);
-          },
-          invalidate() {
-            container.invalidate();
-          },
-          handleInput(data: string) {
-            settingsList.handleInput?.(data);
-          },
-        };
-      });
+      return {
+        render(width: number) {
+          return container.render(width);
+        },
+        invalidate() {
+          container.invalidate();
+        },
+        handleInput(data: string) {
+          settingsList.handleInput?.(data);
+        },
+      };
+    });
+  }
+
+  pi.registerCommand("neuralwatt", {
+    description: "Neuralwatt controls: /neuralwatt service-tier <default|flex|flex-10|flex-35|flex-50>, settings, status",
+    getArgumentCompletions(argumentPrefix) {
+      const trimmedLeft = argumentPrefix.trimStart();
+      const subcommands = [
+        { value: "service-tier", label: "service-tier", description: "Set request service_tier (default, flex, flex-10, flex-35, flex-50) without busting cache" },
+        { value: "status", label: "status", description: "Show active service tier and Flex status" },
+        { value: "settings", label: "settings", description: "Open Neuralwatt settings" },
+      ];
+      if (!trimmedLeft.includes(" ")) {
+        const prefix = trimmedLeft.toLowerCase();
+        const matches = subcommands.filter((s) => s.value.startsWith(prefix));
+        return matches.length > 0 ? matches : null;
+      }
+      const spaceIdx = trimmedLeft.indexOf(" ");
+      const sub = trimmedLeft.slice(0, spaceIdx).toLowerCase();
+      if (sub === "service-tier" || sub === "tier") {
+        const rest = trimmedLeft.slice(spaceIdx + 1).trimStart();
+        const restParts = rest.split(/\s+/).filter(Boolean);
+        if (restParts.length <= 1 && !rest.endsWith(" ")) {
+          const tierPrefix = (restParts[0] ?? "").toLowerCase();
+          const tierItems = [
+            ...SERVICE_TIER_OPTIONS.map((opt) => ({
+              value: `${sub} ${opt.value}`,
+              label: opt.label,
+              description: opt.description,
+            })),
+            { value: `${sub} status`, label: "status", description: "Show current service tier" },
+          ].filter((item) => item.label.startsWith(tierPrefix));
+          return tierItems.length > 0 ? tierItems : null;
+        }
+        if (restParts.length === 1 && rest.endsWith(" ") && parseServiceTier(restParts[0]) !== undefined) {
+          return [{ value: `${sub} ${restParts[0]} --save`, label: "--save", description: "Also persist as default in neuralwatt.json" }];
+        }
+        if (restParts.length === 2 && !rest.endsWith(" ") && parseServiceTier(restParts[0]) !== undefined) {
+          const flagPrefix = restParts[1].toLowerCase();
+          const flags = [
+            { value: `${sub} ${restParts[0]} --save`, label: "--save", description: "Also persist as default in neuralwatt.json" },
+            { value: `${sub} ${restParts[0]} --global`, label: "--global", description: "Also persist as default in neuralwatt.json" },
+          ].filter((f) => f.label.startsWith(flagPrefix));
+          return flags.length > 0 ? flags : null;
+        }
+      }
+      return null;
+    },
+    async handler(args, ctx) {
+      const tokens = args.trim().split(/\s+/).filter(Boolean);
+      if (tokens.length === 0) {
+        if (!ctx.hasUI) {
+          ctx.ui.notify(
+            `${formatServiceTierStatus(ctx)}. Usage: /neuralwatt service-tier [default|flex|flex-10|flex-35|flex-50] [--save] | /neuralwatt settings | /neuralwatt status`,
+            "info",
+          );
+          return;
+        }
+        const { tier } = resolveServiceTierSource();
+        const pick = await ctx.ui.select("Neuralwatt", [
+          `Service tier: ${tier}`,
+          "Settings...",
+          "Status",
+        ]);
+        if (pick === undefined) return;
+        if (pick.startsWith("Service tier:")) {
+          await pickServiceTierInteractive(ctx);
+        } else if (pick === "Settings...") {
+          await openSettingsUi(ctx);
+        } else if (pick === "Status") {
+          ctx.ui.notify(formatServiceTierStatus(ctx), "info");
+        }
+        return;
+      }
+
+      const sub = tokens[0].toLowerCase();
+      if (sub === "settings") {
+        await openSettingsUi(ctx);
+        return;
+      }
+      if (sub === "status") {
+        ctx.ui.notify(formatServiceTierStatus(ctx), "info");
+        return;
+      }
+      if (sub === "service-tier" || sub === "tier") {
+        const rest = tokens.slice(1);
+        if (rest.length === 0) {
+          await pickServiceTierInteractive(ctx);
+          return;
+        }
+        if (rest[0].toLowerCase() === "status" || rest[0].toLowerCase() === "show") {
+          ctx.ui.notify(formatServiceTierStatus(ctx), "info");
+          return;
+        }
+        let tierArg: string | undefined;
+        let saveGlobally = false;
+        for (const token of rest) {
+          const lower = token.toLowerCase();
+          if (lower === "--save" || lower === "--global" || lower === "-g") {
+            saveGlobally = true;
+          } else if (tierArg === undefined) {
+            tierArg = token;
+          } else {
+            ctx.ui.notify(
+              `Unexpected argument "${token}". Usage: /neuralwatt service-tier <default|flex|flex-10|flex-35|flex-50> [--save]`,
+              "error",
+            );
+            return;
+          }
+        }
+        if (!tierArg) {
+          await pickServiceTierInteractive(ctx);
+          return;
+        }
+        const parsed = parseServiceTier(tierArg);
+        if (!parsed) {
+          ctx.ui.notify(
+            `Unknown service tier "${tierArg}". Valid values: default (or standard/auto/off), flex, flex-10, flex-35, flex-50.`,
+            "error",
+          );
+          return;
+        }
+        applyServiceTierSelection(ctx, parsed, saveGlobally);
+        return;
+      }
+
+      ctx.ui.notify(
+        `Unknown subcommand "${tokens[0]}". Usage: /neuralwatt service-tier [default|flex|flex-10|flex-35|flex-50] [--save] | /neuralwatt settings | /neuralwatt status`,
+        "error",
+      );
+    },
+  });
+
+  pi.registerCommand("neuralwatt-settings", {
+    description: "Configure Neuralwatt: service tier, preserved thinking per model + energy/quota/MCR/carbon display",
+    async handler(_args, ctx) {
+      await openSettingsUi(ctx);
     },
   });
 

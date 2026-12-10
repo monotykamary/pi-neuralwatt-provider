@@ -57,7 +57,29 @@ describe("decision model catalog and native System One transport", () => {
     expect(catalog[0]).toMatchObject({ type: "classifier", cost: { input: 0.2 } });
     expect(catalog[0]).not.toHaveProperty("compat");
     expect(catalog[0]).not.toHaveProperty("thinkingLevelMap");
-    expect(makeProviderConfig(catalog).classifiers["typesafe-system-one"].classify).toBeTypeOf("function");
+    const providerConfig = makeProviderConfig(catalog);
+    expect(providerConfig.classifiers["typesafe-system-one"].classify).toBeTypeOf("function");
+    expect((providerConfig.models[0] as any).compat).toEqual({
+      imageInput: "images",
+      sendImageOptInHeader: false,
+    });
+  });
+
+  it("sends classifier images as base64 data URIs in `images` without TypeSafe opt-in header", async () => {
+    const { config, model } = classifier();
+    const fetch = vi.fn(async (_url, init) => {
+      const headers = new Headers(init.headers);
+      expect(headers.get("typesafe-danger-zone-images")).toBeNull();
+      expect(JSON.parse(init.body).images).toEqual(["data:image/png;base64,iVBORw0KGgo="]);
+      return Response.json(wire);
+    });
+    const result = await config.classifiers["typesafe-system-one"].classify(
+      model,
+      { ...context, images: [{ type: "image", data: "iVBORw0KGgo=", mimeType: "image/png" }] } as any,
+      { apiKey: "offline-test", fetch, maxRetries: 0 },
+    );
+    expect(result.stopReason).toBe("stop");
+    expect(fetch).toHaveBeenCalledOnce();
   });
 
   it("routes choice, score and bool to /systemone with auth, hooks and usage", async () => {

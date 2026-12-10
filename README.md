@@ -13,7 +13,7 @@ _Kimi, GLM, Qwen, DeepSeek — with real-time ⚡ energy/cost per session for [p
 
 ## Pi 1.0 compatibility
 
-Tested with Pi **1.5.0**, including its bundled Node host. Host-provided packages remain wildcard peers; development uses exact SDK pins.
+Tested with Pi **1.9.0**, including its bundled Node host. Host-provided packages remain wildcard peers; development uses exact SDK pins.
 Run `bun run test:pi` for offline manifest, catalog, lifecycle and streaming checks. To test an installed host, set `PI1_HOST_PACKAGE` to its package directory; add `PI1_HOST_ENTRY=bundle` for its bundled CLI runtime. The probe stubs all network requests and never uses a live provider endpoint.
 
 A git install or local checkout uses the TypeScript entrypoints without a build. `bun run pack:release [output-directory]` builds the npm release tarball with two compiled entrypoints and a shared runtime; it does not modify the checkout manifest or publish anything.
@@ -28,7 +28,8 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 - **Reasoning models** - Support for thinking models with `reasoning_effort` parameter
 - **Vision models** - Image input support on Kimi K2.5, K2.6, and Devstral
 - **Tool use** - Function calling support, plus opt-in Neuralwatt hosted tools with per-request budgets
-- **Classifiers** - Clef Flash via pi core’s classifier registry, separate from chat models
+- **Classifiers** - Decision models (`nw-decision`, `mammoth-1`, `bison-1`) via pi core’s classifier registry, separate from chat models
+- **Flex Tier (`service_tier`)** - Switch between `default`, `flex`, `flex-10`, `flex-35`, and `flex-50` mid-session via `/neuralwatt service-tier` without changing model IDs or busting the prompt cache
 - **Image history** - Separate per-turn and whole-conversation limits; no premature 20-image history eviction
 - **Streaming** - Real-time token streaming
 - **Fast variants** - Optimized "Fast" versions of popular models for quicker responses
@@ -73,11 +74,11 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 
 ## Classifiers and newer API capabilities
 
-Clef Flash is available through **pi core's classifier registry**, not `/model`:
+Decision models (`nw-decision`, `mammoth-1`, `bison-1`) are available through **pi core's classifier registry**, not `/model`:
 
 ```js
-const clef = await models.getModelOfType("classifier", "neuralwatt", "clef-flash");
-// In pi codemode: models.classify(clef, { state, questions })
+const decision = await models.getModelOfType("classifier", "neuralwatt", "nw-decision");
+// In pi codemode: models.classify(decision, { state, questions })
 ```
 
 Preview access is required. [Capability guide](docs/capabilities.md) covers classifier examples, hosted-tool opt-ins and budgets, sampling/JSON output, image limits, speed/flex lanes, limitations, and live probes. No hosted tool is opted into automatically.
@@ -158,6 +159,8 @@ pi
 | Variable | Required | Description |
 |----------|----------|-------------|
 | `NEURALWATT_API_KEY` | No | Your Neuralwatt API key (fallback if not in auth.json) |
+| `NEURALWATT_SERVICE_TIER` | No | Default request `service_tier` (`default`, `flex`, `flex-10`, `flex-35`, `flex-50`) |
+| `NEURALWATT_BILLING_PROBE` | No | Set to `1` to write runnable reprobe scripts under `scripts/` when `|list − billed| > $0.01` |
 | `PI_PROVIDER_SYNC_TTL_MS` | No | Model sync freshness window in ms (default `3600000`; `0` = revalidate every session start) |
 
 ## Configuration
@@ -206,6 +209,26 @@ Once loaded, select a model with:
 
 Or use `/models` to browse all available Neuralwatt models.
 
+### Flex Tier (`service_tier`) without cache busting
+
+Switching from a standard model ID (e.g. `glm-5.3`) to a `-flex` alias (`glm-5.3-flex`) changes the model identity in pi and can bust the prompt cache. Instead, keep the standard model selected and set `service_tier` per session with `/neuralwatt service-tier` ([Neuralwatt Flex Tier docs](https://docs.neuralwatt.com/guides/flex-tier)):
+
+```text
+/neuralwatt service-tier flex-50     # 50% off, up to 1h wait (limited preview)
+/neuralwatt service-tier flex-35     # 35% off, up to 5m wait (plain Flex)
+/neuralwatt service-tier flex-10     # 10% off, up to 60s wait (limited preview)
+/neuralwatt service-tier flex        # plain Flex (35% off, works even if named preview is off)
+/neuralwatt service-tier default     # back to standard tier (aliases: standard, auto, off)
+/neuralwatt service-tier             # interactive picker
+/neuralwatt service-tier flex-50 --save  # also save as default in neuralwatt.json
+/neuralwatt status                   # inspect active tier and last served tier
+```
+
+- **Prompt cache preserved:** `service_tier` is injected into the outbound request payload while keeping `model` unchanged.
+- **Session-scoped & replayable:** `/neuralwatt service-tier` records a session entry so resuming, forking, or navigating `/tree` restores the active tier without affecting concurrent pi sessions.
+- **Precedence:** session `/neuralwatt service-tier` → `--neuralwatt-service-tier` CLI flag → `NEURALWATT_SERVICE_TIER` env var → `serviceTier` in `~/.pi/agent/extensions/neuralwatt.json` → model default.
+- **Authoritative served tier:** the extension reads the `X-NW-Service-Tier` and `X-NW-Flex-Tier` response headers so the footer badge (`flex-50 −50%`, `flex-35 −35%`, etc.) and live queue ticker report the tier that actually served the request (for example, if an unenrolled account's `flex-50` request ran as `flex-35`). For `flex-50`, the OpenAI client timeout is raised past the 1-hour wait ceiling unless a caller overrides `timeoutMs`.
+
 ### Reasoning Effort
 
 For reasoning models, control thinking depth:
@@ -244,6 +267,7 @@ The file is auto-populated with defaults on first run.
 | `api` | `"chat-completions"`, `"responses"` | `"chat-completions"` | Generation API surface. `"responses"` opts into the staged `/v1/responses` rollout — see below |
 | `storeResponses` | `true`, `false` | `true` | Responses-surface retention. Only read when `api` is `"responses"` — see below |
 | `glyphs` | `"auto"`, `"unicode"`, `"ascii"` | `"auto"` | Footer glyph set; `"auto"` degrades to ASCII on legacy terminals (mintty/Cygwin) — see below |
+| `serviceTier` | `"default"`, `"flex"`, `"flex-10"`, `"flex-35"`, `"flex-50"` | `"default"` | Default request `service_tier` for new sessions (overridable per session via `/neuralwatt service-tier`) |
 
 The display appears as soon as a Neuralwatt model is selected: the quota line renders when the session-start prefetch lands, the energy line joins it once a turn records data, and `hideOnOtherProvider` (default `true`) clears everything the moment the active model belongs to another provider.
 
@@ -327,6 +351,7 @@ Supported config override fields are `compat`, `thinkingLevelMap`, `vision`, and
 
 `/neuralwatt-settings` opens an interactive settings panel (mirrors pi core's `/settings` — bordered `SettingsList`, Esc to go back) to configure Neuralwatt without editing JSON by hand:
 
+- **Service tier** (`default` / `flex` / `flex-10` / `flex-35` / `flex-50`) — sets the persisted default `serviceTier` in `neuralwatt.json` (also reachable via `/neuralwatt settings`).
 - **Preserved thinking** (nested submenu, one row per model) — toggles `clear_thinking` (GLM-5.2 family) / `preserve_thinking` (Kimi K2.6/K2.7) in `modelOverrides` between **Preserve Thinking** (keep full reasoning history across turns; the default, `clear_thinking: false`) and **Clear Thinking** (let the template drop older reasoning; saves tokens, but can degrade multi-turn recall / cause overthinking).
 - **Energy / Quota / MCR / Carbon display** (`widget` / `statusbar` / `off`) and **Hide on other provider** — the same fields as [Display Configuration](#display-configuration), editable live.
 

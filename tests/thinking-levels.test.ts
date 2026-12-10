@@ -580,13 +580,13 @@ describe("modelOverrides (user config) applied on top of patch", () => {
   });
 });
 
-// Replays pi-ai's getSupportedThinkingLevels (dist/models.js) over the shipped
-// catalog. pi's UI hides a level iff the model's thinkingLevelMap maps it to
-// null, and xhigh/max additionally require a non-undefined mapping. Guards the
-// regression fixed by "feat: restore kimi-k3 thinking levels and compat via
-// patch override": a models sync that drops kimi-k3's map silently downgrades
-// the UI to the 5 default levels (off/minimal/low/medium/high) and loses max.
-describe("catalog regression: kimi-k3 visible thinking levels", () => {
+// Replays pi-ai's getSupportedThinkingLevels (dist/models.js) over both a
+// deterministic retired-model fixture (kimi-k3, retired when kimi-k3.1-pro
+// replaced it) and the live shipped catalog. pi's UI hides a level iff the
+// model's thinkingLevelMap maps it to null, and xhigh/max additionally require
+// a non-undefined mapping. Keeping the retired kimi-k3 assertion fixture-backed
+// prevents scheduled model syncs from breaking CI after deprecation TTL eviction.
+describe("catalog regression: visible thinking levels", () => {
   const EXTENDED = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
   function piVisibleLevels(model: any): string[] {
@@ -599,18 +599,50 @@ describe("catalog regression: kimi-k3 visible thinking levels", () => {
     });
   }
 
-  const catalog = buildModels(modelsData as any, customModelsData as any, patchesData as any);
-
-  it("kimi-k3 ships reasoning with its thinkingLevelMap applied", () => {
-    const k3 = catalog.find((m: any) => m.id === "kimi-k3");
+  it("applies a patch thinkingLevelMap and exposes exactly its non-null levels (kimi-k3 shape)", () => {
+    const retiredKimiK3 = {
+      id: "kimi-k3",
+      name: "Kimi K3",
+      reasoning: true,
+      input: ["text", "image"] as ("text" | "image")[],
+      cost: { input: 2, output: 10, cacheRead: 0.2, cacheWrite: 0 },
+      contextWindow: 1048576,
+      maxTokens: 131072,
+    };
+    const kimiPatch = {
+      "kimi-k3": {
+        thinkingLevelMap: {
+          off: null,
+          minimal: null,
+          low: "low",
+          medium: null,
+          high: "high",
+          xhigh: null,
+          max: "max",
+        },
+      },
+    };
+    const built = buildModels([retiredKimiK3], [], kimiPatch, {}, {});
+    const k3 = built.find((m: any) => m.id === "kimi-k3");
     expect(k3).toBeDefined();
     expect(k3.reasoning).toBe(true);
-    expect(k3.thinkingLevelMap).toEqual(patchesData["kimi-k3"].thinkingLevelMap);
+    expect(k3.thinkingLevelMap).toEqual(kimiPatch["kimi-k3"].thinkingLevelMap);
+    expect(piVisibleLevels(k3)).toEqual(["low", "high", "max"]);
   });
 
-  it("kimi-k3 resolves to exactly low/high/max (off and medium hidden)", () => {
-    const k3 = catalog.find((m: any) => m.id === "kimi-k3");
-    expect(piVisibleLevels(k3)).toEqual(["low", "high", "max"]);
+  it("applies patch.json thinkingLevelMap overrides across the live shipped catalog", () => {
+    const catalog = buildModels(modelsData as any, customModelsData as any, patchesData as any);
+    const patchedWithMap = Object.entries(patchesData as Record<string, any>).filter(
+      ([id, p]) => p?.thinkingLevelMap && catalog.some((m: any) => m.id === id),
+    );
+    expect(patchedWithMap.length).toBeGreaterThan(0);
+    for (const [id, patch] of patchedWithMap) {
+      const model = catalog.find((m: any) => m.id === id);
+      expect(model, `${id} should be in built catalog`).toBeDefined();
+      expect(model.reasoning).toBe(true);
+      expect(model.thinkingLevelMap).toEqual(patch.thinkingLevelMap);
+      expect(piVisibleLevels(model).length).toBeGreaterThan(0);
+    }
   });
 });
 

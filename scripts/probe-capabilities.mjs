@@ -34,7 +34,7 @@ try {
   const catalog = (await catalogResponse.json()).data;
   const available = new Set(catalog.map(m => m.id));
   const decisions = runtime.getModelsOfType('classifier', 'neuralwatt').filter(m => available.has(m.id));
-  assert(decisions.some(m => m.id === 'clef-flash'), 'Clef access and classifier registration');
+  assert(decisions.length > 0 && decisions.some(m => m.id === 'nw-decision'), 'Decision model access and classifier registration');
   for (const model of run('classifier') ? decisions : []) {
     assert(!runtime.getModels('neuralwatt').some(m => m.id === model.id));
     const result = await runtime.classify(model, { state: { message: 'The fix works perfectly, thank you!' }, questions: {
@@ -55,7 +55,7 @@ try {
 
   if (process.argv.includes('--extended') || only) {
     if (run('chat')) {
-      const model = runtime.getModelOfType('chat', 'neuralwatt', 'kimi-k2.7-code-fast');
+      const model = runtime.getModelOfType('chat', 'neuralwatt', 'nw-flash');
       assert(model);
       const result = await runtime.completeSimple({ ...model, samplingParams: { top_k: 20, repetition_penalty: 1.05, seed: 42,
         response_format: { type: 'json_object' } } }, { messages: [{ role: 'user', content: 'Return JSON with ok equal to true.', timestamp: Date.now() }] },
@@ -76,11 +76,11 @@ try {
       return data;
     }
     if (run('speed')) await post('speed-lane', 'chat/completions', { model: 'deepseek-v4.1-flash-speed', messages: [{ role: 'user', content: 'Reply OK.' }], reasoning_effort: 'none', max_completion_tokens: 16 });
-    if (run('responses')) await post('flex-responses', 'responses', { model: 'deepseek-v4-flash-flex', input: 'Reply OK.', reasoning: { effort: 'none' }, max_output_tokens: 16, store: false });
+    if (run('responses')) await post('flex-responses', 'responses', { model: 'nw-flash-flex', input: 'Reply OK.', reasoning: { effort: 'none' }, max_output_tokens: 16, store: false });
     const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l9sAAAAASUVORK5CYII=' } };
     const history = [{ role: 'user', content: Array(20).fill(image) }, { role: 'assistant', content: 'Images received.' },
       { role: 'user', content: [{ type: 'text', text: 'Reply OK.' }, image] }];
-    if (run('images')) await post('image-history-21-total-1-current', 'chat/completions', { model: 'kimi-k2.7-code-fast', messages: history, max_completion_tokens: 16 });
+    if (run('images')) await post('image-history-21-total-1-current', 'chat/completions', { model: 'nw-flash', messages: history, max_completion_tokens: 16 });
   }
 } catch (error) {
   console.error(String(error?.message ?? error).replaceAll(key, '[redacted]'));
