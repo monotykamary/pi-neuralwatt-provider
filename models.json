@@ -295,6 +295,42 @@
     "hostedTools": false
   },
   {
+    "id": "kestrel-1",
+    "name": "kestrel-1",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.15,
+      "output": 0.6,
+      "cacheRead": 0.015,
+      "cacheWrite": 0
+    },
+    "contextWindow": 1048560,
+    "maxTokens": 393216,
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": true
+    },
+    "vision": {
+      "maxImagesPerTurn": 20,
+      "maxImagesPerRequest": 200
+    },
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "max"
+    },
+    "flex": true,
+    "hostedTools": false
+  },
+  {
     "id": "kimi-k3.1-pro",
     "name": "Kimi K3.1 Pro",
     "reasoning": true,
