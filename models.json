@@ -125,6 +125,42 @@
     "hostedTools": false
   },
   {
+    "id": "deepseek-ai/DeepSeek-V4.1-Flash-kestrel-1017",
+    "name": "DeepSeek V4.1 Flash 1017 (kestrel-1)",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.15,
+      "output": 0.6,
+      "cacheRead": 0.015,
+      "cacheWrite": 0
+    },
+    "contextWindow": 1048560,
+    "maxTokens": 393216,
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": true
+    },
+    "vision": {
+      "maxImagesPerTurn": 20,
+      "maxImagesPerRequest": 200
+    },
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": "max"
+    },
+    "flex": false,
+    "hostedTools": false
+  },
+  {
     "id": "gemma-4-31b",
     "name": "Gemma 4 31B",
     "reasoning": true,
@@ -327,7 +363,7 @@
       "xhigh": "xhigh",
       "max": "max"
     },
-    "flex": true,
+    "flex": false,
     "hostedTools": false
   },
   {
@@ -659,13 +695,13 @@
       "image"
     ],
     "cost": {
-      "input": 0.45,
-      "output": 3.2,
-      "cacheRead": 0.25,
+      "input": 0.06,
+      "output": 0.36,
+      "cacheRead": 0.003,
       "cacheWrite": 0
     },
-    "contextWindow": 262128,
-    "maxTokens": 131072,
+    "contextWindow": 1048560,
+    "maxTokens": 262144,
     "compat": {
       "supportsDeveloperRole": false,
       "supportsReasoningEffort": true
@@ -678,8 +714,8 @@
       "off": "none",
       "minimal": null,
       "low": "low",
-      "medium": "medium",
-      "high": null,
+      "medium": null,
+      "high": "high",
       "xhigh": "xhigh",
       "max": null
     },
@@ -695,13 +731,13 @@
       "image"
     ],
     "cost": {
-      "input": 0.2925,
-      "output": 2.08,
-      "cacheRead": 0.1625,
+      "input": 0.039,
+      "output": 0.234,
+      "cacheRead": 0.00195,
       "cacheWrite": 0
     },
-    "contextWindow": 262128,
-    "maxTokens": 131072,
+    "contextWindow": 1048560,
+    "maxTokens": 262144,
     "compat": {
       "supportsDeveloperRole": false,
       "supportsReasoningEffort": true
@@ -714,8 +750,8 @@
       "off": "none",
       "minimal": null,
       "low": "low",
-      "medium": "medium",
-      "high": null,
+      "medium": null,
+      "high": "high",
       "xhigh": "xhigh",
       "max": null
     },
@@ -889,6 +925,78 @@
     "vision": {
       "maxImagesPerTurn": 20,
       "maxImagesPerRequest": 200
+    },
+    "flex": true,
+    "hostedTools": false
+  },
+  {
+    "id": "qwen4-35b",
+    "name": "Qwen4 35B",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.06,
+      "output": 0.36,
+      "cacheRead": 0.003,
+      "cacheWrite": 0
+    },
+    "contextWindow": 1048560,
+    "maxTokens": 262144,
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": true
+    },
+    "vision": {
+      "maxImagesPerTurn": 20,
+      "maxImagesPerRequest": 200
+    },
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": null
+    },
+    "flex": true,
+    "hostedTools": false
+  },
+  {
+    "id": "qwen4-35b-flex",
+    "name": "Qwen4 35B (flex)",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.039,
+      "output": 0.234,
+      "cacheRead": 0.00195,
+      "cacheWrite": 0
+    },
+    "contextWindow": 1048560,
+    "maxTokens": 262144,
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": true
+    },
+    "vision": {
+      "maxImagesPerTurn": 20,
+      "maxImagesPerRequest": 200
+    },
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": null
     },
     "flex": true,
     "hostedTools": false
