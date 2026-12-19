@@ -67,11 +67,12 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 | Neuralwatt Small (flex) | 1.0M | ✅ | ✅ | $0.04 | $0.00 | $0.23 |
 | Qwen 3.8 27B | 262K | ✅ | ✅ | $0.45 | $0.25 | $3.20 |
 | Qwen 3.8 27B (flex) | 262K | ✅ | ✅ | $0.29 | $0.16 | $2.08 |
+| Qwen4 35B | 1.0M | ✅ | ✅ | $0.06 | $0.00 | $0.36 |
+| Qwen4 35B (flex) | 1.0M | ✅ | ✅ | $0.04 | $0.00 | $0.23 |
+| Qwen4 35B Fast | 1.0M | ✅ | ✅ | $0.06 | $0.00 | $0.36 |
 | Qwen3.6 35B | 262K | ✅ | ✅ | $0.29 | $0.03 | $1.15 |
 | Qwen3.6 35B (flex) | 262K | ✅ | ✅ | $0.19 | $0.02 | $0.75 |
 | Qwen3.6 35B Fast | 262K | ✅ | ❌ | $0.29 | $0.03 | $1.15 |
-| Qwen4 35B | 1.0M | ✅ | ✅ | $0.06 | $0.00 | $0.36 |
-| Qwen4 35B (flex) | 1.0M | ✅ | ✅ | $0.04 | $0.00 | $0.23 |
 | GLM-5 Long (MCR 1M) | 1.0M | ❌ | ✅ | $1.10 | — | $3.60 |
 | GLM-5.1 Fast Long (MCR 1M) | 1.0M | ❌ | ❌ | $1.10 | — | $3.60 |
 | Kimi K2.5 Long (MCR 1M) | 1.0M | ✅ | ✅ | $0.52 | — | $2.59 |

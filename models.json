@@ -831,105 +831,6 @@
     "hostedTools": false
   },
   {
-    "id": "qwen3.6-35b",
-    "name": "Qwen3.6 35B",
-    "reasoning": true,
-    "input": [
-      "text",
-      "image"
-    ],
-    "cost": {
-      "input": 0.29,
-      "output": 1.15,
-      "cacheRead": 0.029,
-      "cacheWrite": 0
-    },
-    "contextWindow": 262128,
-    "maxTokens": 131072,
-    "compat": {
-      "supportsDeveloperRole": false,
-      "supportsReasoningEffort": true
-    },
-    "vision": {
-      "maxImagesPerTurn": 20,
-      "maxImagesPerRequest": 200
-    },
-    "thinkingLevelMap": {
-      "off": "none",
-      "minimal": null,
-      "low": null,
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": null
-    },
-    "flex": true,
-    "hostedTools": false
-  },
-  {
-    "id": "qwen3.6-35b-flex",
-    "name": "Qwen3.6 35B (flex)",
-    "reasoning": true,
-    "input": [
-      "text",
-      "image"
-    ],
-    "cost": {
-      "input": 0.1885,
-      "output": 0.7475,
-      "cacheRead": 0.01885,
-      "cacheWrite": 0
-    },
-    "contextWindow": 262128,
-    "maxTokens": 131072,
-    "compat": {
-      "supportsDeveloperRole": false,
-      "supportsReasoningEffort": true
-    },
-    "vision": {
-      "maxImagesPerTurn": 20,
-      "maxImagesPerRequest": 200
-    },
-    "thinkingLevelMap": {
-      "off": "none",
-      "minimal": null,
-      "low": null,
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": null
-    },
-    "flex": true,
-    "hostedTools": false
-  },
-  {
-    "id": "qwen3.6-35b-fast",
-    "name": "Qwen3.6 35B Fast",
-    "reasoning": false,
-    "input": [
-      "text",
-      "image"
-    ],
-    "cost": {
-      "input": 0.29,
-      "output": 1.15,
-      "cacheRead": 0.029,
-      "cacheWrite": 0
-    },
-    "contextWindow": 262128,
-    "maxTokens": 131072,
-    "compat": {
-      "supportsDeveloperRole": false,
-      "supportsReasoningEffort": true
-    },
-    "vision": {
-      "maxImagesPerTurn": 20,
-      "maxImagesPerRequest": 200
-    },
-    "flex": true,
-    "hostedTools": false
-  },
-  {
     "id": "qwen4-35b",
     "name": "Qwen4 35B",
     "reasoning": true,
@@ -977,6 +878,42 @@
       "input": 0.039,
       "output": 0.234,
       "cacheRead": 0.00195,
+      "cacheWrite": 0
+    },
+    "contextWindow": 1048560,
+    "maxTokens": 262144,
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": true
+    },
+    "vision": {
+      "maxImagesPerTurn": 20,
+      "maxImagesPerRequest": 200
+    },
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": "low",
+      "medium": null,
+      "high": "high",
+      "xhigh": "xhigh",
+      "max": null
+    },
+    "flex": true,
+    "hostedTools": false
+  },
+  {
+    "id": "qwen4-35b-fast",
+    "name": "Qwen4 35B Fast",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.06,
+      "output": 0.36,
+      "cacheRead": 0.003,
       "cacheWrite": 0
     },
     "contextWindow": 1048560,
