@@ -46,7 +46,6 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 | DeepSeek V4.1 Flash | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
 | DeepSeek V4.1 Flash (flex) | 1.0M | ✅ | ✅ | $0.10 | $0.01 | $0.39 |
 | DeepSeek V4.1 Flash (Speed) | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
-| DeepSeek V4.1 Flash 1017 (kestrel-1) | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
 | Gemma 4 31B | 262K | ✅ | ✅ | $0.14 | $0.01 | $0.42 |
 | GLM 5.3 | 1.0M | ❌ | ✅ | $1.45 | $0.14 | $4.50 |
 | GLM 5.3 (flex) | 1.0M | ❌ | ✅ | $0.94 | $0.09 | $2.92 |
@@ -73,6 +72,7 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 | Qwen3.6 35B | 262K | ✅ | ✅ | $0.29 | $0.03 | $1.15 |
 | Qwen3.6 35B (flex) | 262K | ✅ | ✅ | $0.19 | $0.02 | $0.75 |
 | Qwen3.6 35B Fast | 262K | ✅ | ❌ | $0.29 | $0.03 | $1.15 |
+| DeepSeek V4.1 Flash 1017 (kestrel-1) | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
 | GLM-5 Long (MCR 1M) | 1.0M | ❌ | ✅ | $1.10 | — | $3.60 |
 | GLM-5.1 Fast Long (MCR 1M) | 1.0M | ❌ | ❌ | $1.10 | — | $3.60 |
 | Kimi K2.5 Long (MCR 1M) | 1.0M | ✅ | ✅ | $0.52 | — | $2.59 |
