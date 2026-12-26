@@ -157,7 +157,43 @@
       "xhigh": null,
       "max": "max"
     },
-    "flex": false,
+    "flex": true,
+    "hostedTools": false
+  },
+  {
+    "id": "gemma-4-31b-flex",
+    "name": "Gemma 4 31B (flex)",
+    "reasoning": true,
+    "input": [
+      "text",
+      "image"
+    ],
+    "cost": {
+      "input": 0.0936,
+      "output": 0.273,
+      "cacheRead": 0.00936,
+      "cacheWrite": 0
+    },
+    "contextWindow": 262128,
+    "maxTokens": 16384,
+    "compat": {
+      "supportsDeveloperRole": false,
+      "supportsReasoningEffort": true
+    },
+    "vision": {
+      "maxImagesPerTurn": 4,
+      "maxImagesPerRequest": 4
+    },
+    "thinkingLevelMap": {
+      "off": "none",
+      "minimal": null,
+      "low": null,
+      "medium": null,
+      "high": null,
+      "xhigh": null,
+      "max": "max"
+    },
+    "flex": true,
     "hostedTools": false
   },
   {
