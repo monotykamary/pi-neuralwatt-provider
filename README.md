@@ -55,10 +55,9 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 | kestrel-1 | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
 | Kimi K3.1 Pro | 1.0M | ✅ | ✅ | $2.00 | $0.20 | $10.00 |
 | Kimi K3.1 Pro (flex) | 1.0M | ✅ | ✅ | $1.30 | $0.13 | $6.50 |
-| mammoth-1 (classifier; preview access) | 33K | ❌ | ❌ | $0.18 | $0.02 | — |
 | MiMo-V2.6-Pro | 1.0M | ✅ | ✅ | $0.43 | $0.00 | $0.87 |
 | MiMo-V2.6-Pro (flex) | 1.0M | ✅ | ✅ | $0.28 | $0.00 | $0.57 |
-| Neuralwatt Decision (classifier; preview access) | 33K | ❌ | ❌ | $0.18 | $0.02 | — |
+| Neuralwatt Decision (classifier; preview access) | 66K | ✅ | ❌ | $0.18 | $0.02 | — |
 | Neuralwatt Flash | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
 | Neuralwatt Flash (flex) | 1.0M | ✅ | ✅ | $0.10 | $0.01 | $0.39 |
 | Neuralwatt Large | 1.0M | ✅ | ✅ | $2.00 | $0.20 | $10.00 |
@@ -74,6 +73,7 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 | Qwen3.6 35B (flex) | 262K | ✅ | ✅ | $0.19 | $0.02 | $0.75 |
 | Qwen3.6 35B Fast | 262K | ✅ | ❌ | $0.29 | $0.03 | $1.15 |
 | DeepSeek V4.1 Flash 1017 (kestrel-1) | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
+| mammoth-1 (classifier; preview access) | 33K | ❌ | ❌ | $0.18 | $0.02 | — |
 | GLM-5 Long (MCR 1M) | 1.0M | ❌ | ✅ | $1.10 | — | $3.60 |
 | GLM-5.1 Fast Long (MCR 1M) | 1.0M | ❌ | ❌ | $1.10 | — | $3.60 |
 | Kimi K2.5 Long (MCR 1M) | 1.0M | ✅ | ✅ | $0.52 | — | $2.59 |
