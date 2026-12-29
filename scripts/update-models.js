@@ -124,6 +124,8 @@ function resolveApiKey() {
       const key = resolveConfigValue(credential.key, credential.env);
       if (key) return key;
     }
+    // Browser sign-in stores the API key it created as the access token.
+    if (credential?.type === 'oauth' && typeof credential.access === 'string') return credential.access;
   } catch {
     // Missing or unparseable auth.json: fall through to the env var.
   }
