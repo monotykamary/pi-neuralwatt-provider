@@ -90,12 +90,16 @@ Preview access is required. [Capability guide](docs/capabilities.md) covers clas
 
 The Neuralwatt API key can be configured in multiple ways (resolved in this order):
 
-1. **`auth.json`** (recommended) — Add to `~/.pi/agent/auth.json`:
+1. **Runtime override** — Use the `--api-key` CLI flag
+2. **`/login neuralwatt`** (recommended) — Choose **Sign in with an account** to approve Pi in the browser, which creates an API key for you, or **Sign in with an API key** to paste one. Over SSH, choose **Approve and show a code** on the approval page and paste the address it shows into Pi.
+
+   Pi saves the credential in `~/.pi/agent/auth.json`. You can also add an API key there yourself:
    ```json
    { "neuralwatt": { "type": "api_key", "key": "your-api-key" } }
    ```
    The `key` field supports literal values, env var names, and shell commands (prefix with `!`). See [pi's auth file docs](https://github.com/badlogic/pi-mono) for details.
-2. **Runtime override** — Use the `--api-key` CLI flag
+
+   Each browser sign-in creates a new key. `/logout` removes it from Pi but does not revoke it. Revoke keys in the [Neuralwatt portal](https://portal.neuralwatt.com/dashboard/keys).
 3. **Environment variable** — Set `NEURALWATT_API_KEY`
 
 Get your API key from [neuralwatt.com](https://neuralwatt.com).
@@ -128,7 +132,7 @@ npm install npm:pi-neuralwatt-provider
 
 Then authenticate and run pi:
 ```bash
-# Recommended: add to auth.json
+# Recommended: start pi and run /login neuralwatt
 # See Authentication section below
 
 # Or set as environment variable
@@ -145,7 +149,7 @@ pi
 
 2. Configure your Neuralwatt API key:
    ```bash
-   # Recommended: add to auth.json
+   # Recommended: start pi and run /login neuralwatt
    # See Authentication section below
 
    # Or set as environment variable

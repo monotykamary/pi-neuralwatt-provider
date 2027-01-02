@@ -26,8 +26,8 @@
  * Merge order: [live|cache|embedded|deprecated-graveyard] → apply patch.json → merge custom-models.json → transform
  *
  * Usage:
- *   # Option 1: Store in auth.json (recommended)
- *   # Add to ~/.pi/agent/auth.json:
+ *   # Option 1: Run /login neuralwatt (recommended), or add an API key to
+ *   # ~/.pi/agent/auth.json yourself:
  *   #   "neuralwatt": { "type": "api_key", "key": "your-api-key" }
  *
  *   # Option 2: Set as environment variable
@@ -87,6 +87,7 @@
 import { fileURLToPath } from "node:url";
 import type { SimpleStreamOptions, AssistantMessageEventStream } from "@earendil-works/pi-ai/compat";
 import type { ExtensionContext, ProviderModelConfig } from "@earendil-works/pi-coding-agent";
+import { neuralwattOAuth } from "./login";
 import { applyHostedTools, parseHostedTools, type HostedToolsConfig } from "./hosted-tools";
 import type { ExtensionAPI, ModelRegistry } from "@earendil-works/pi-coding-agent";
 import { getAgentDir, loadPiAiCompat, loadPiAgent, loadPiProviders, loadPiTui, packageRoot } from "./pi-host";
@@ -888,7 +889,13 @@ async function revalidateModels(apiKey: string | undefined, embeddedModels: Neur
 let cachedApiKey: string | undefined;
 
 async function resolveApiKey(modelRegistry: ModelRegistry): Promise<void> {
-  cachedApiKey = await modelRegistry.getApiKeyForProvider("neuralwatt") ?? undefined;
+  const apiKey = await modelRegistry.getApiKeyForProvider("neuralwatt") ?? undefined;
+  if (apiKey !== cachedApiKey) {
+    // Another account, or signed out: drop the previous account's figures.
+    cachedQuota = null;
+    measuredFlexMultiplier = undefined;
+  }
+  cachedApiKey = apiKey;
 }
 
 // ─── Session State (event-sourced via pi.appendEntry) ─────────────────────────
@@ -2619,6 +2626,7 @@ function resolveApiKey() {
     const auth = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".pi", "agent", "auth.json"), "utf8"));
     const cred = auth?.neuralwatt;
     if (cred?.type === "api_key" && typeof cred.key === "string") return cred.key;
+    if (cred?.type === "oauth" && typeof cred.access === "string") return cred.access;
   } catch { /* fall through to env */ }
   return process.env.NEURALWATT_API_KEY;
 }
@@ -2678,7 +2686,7 @@ export function streamNeuralwatt(
   const apiKey = options?.apiKey || cachedApiKey || "";
   if (!apiKey) {
     throw new Error(
-      `No API key for Neuralwatt. Add it to ~/.pi/agent/auth.json, ` +
+      `No API key for Neuralwatt. Run /login neuralwatt, ` +
       `set NEURALWATT_API_KEY env var, or use --api-key.`,
     );
   }
@@ -2923,6 +2931,7 @@ export function makeProviderConfig(models: NeuralwattModel[] = getStaleModels())
   return {
     baseUrl: resolveBaseUrl(),
     apiKey: "$NEURALWATT_API_KEY",
+    oauth: neuralwattOAuth,
     api: "neuralwatt" as const,
     models: models.map((model): ProviderModelConfig => model.type === "classifier"
       ? {
@@ -2966,11 +2975,16 @@ export default function (pi: ExtensionAPI) {
   // Escape path. Share startup, turn and tree refreshes, and discard late
   // responses from a shutdown or replaced session.
   function refreshAccount(ctx: ExtensionContext): void {
-    const apiKey = cachedApiKey;
     const signal = revalidateAbort?.signal;
-    if (!apiKey || !signal || signal.aborted || accountRefresh || ctx.hasUI === false || config.quota === "off") return;
-    const refresh = Promise.all([fetchQuota(apiKey, signal), fetchFlexPricingMultiplier(apiKey, signal)])
-      .then(([quota, flexMultiplier]) => {
+    if (!signal || signal.aborted || accountRefresh || ctx.hasUI === false || config.quota === "off") return;
+    // /login and /logout can change the key within a session.
+    const refresh = resolveApiKey(ctx.modelRegistry)
+      .then(async () => {
+        const apiKey = cachedApiKey;
+        if (signal.aborted) return;
+        updateEnergyStatus(ctx);
+        if (!apiKey) return;
+        const [quota, flexMultiplier] = await Promise.all([fetchQuota(apiKey, signal), fetchFlexPricingMultiplier(apiKey, signal)]);
         if (signal.aborted) return;
         if (quota) cachedQuota = quota;
         if (flexMultiplier !== undefined) {

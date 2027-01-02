@@ -185,6 +185,28 @@ describe("account refresh does not block cancellation", () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 
+  it("follows a login, an account switch and a logout within one session", async () => {
+    setupHome();
+    const fetch = stubFetch();
+    const ext = await loadExtension({ apiKey: undefined, branch: historicalUsage });
+    await ext.startSession();
+    await settle();
+    const settleTurnWith = async (key: string | undefined) => {
+      fetch.mockClear();
+      ext.ctx.modelRegistry.getApiKeyForProvider = async () => key;
+      ext.handlers.get("agent_settled")!({}, ext.ctx);
+      await settle();
+      const keys = fetch.mock.calls.map(([, init]: any[]) => init.headers.Authorization);
+      return [...new Set(keys)];
+    };
+    const shownQuota = () => ext.setStatus.mock.calls.findLast(([key]) => key === "neuralwatt-quota")?.[1];
+    expect(await settleTurnWith("sk-first")).toEqual(["Bearer sk-first"]);
+    expect(shownQuota()).toContain("payg");
+    expect(await settleTurnWith("sk-second")).toEqual(["Bearer sk-second"]);
+    expect(await settleTurnWith(undefined)).toEqual([]);
+    expect(shownQuota()).toBeUndefined();
+  });
+
   it("does not renew a cached snapshot when every background request fails", async () => {
     setupHome();
     writeSnapshot(30_000, { quota: quota(1) });
