@@ -51,29 +51,5 @@
       "xhigh": null,
       "max": "max"
     }
-  },
-  "qwen3.6-35b": {
-    "maxTokens": 65536,
-    "thinkingLevelMap": {
-      "off": "none",
-      "minimal": null,
-      "low": null,
-      "medium": null,
-      "high": "high",
-      "xhigh": null,
-      "max": null
-    },
-    "compat": {
-      "thinkingFormat": "qwen-chat-template",
-      "supportsReasoningEffort": false,
-      "maxTokensField": "max_tokens",
-      "requiresReasoningContentOnAssistantMessages": true
-    }
-  },
-  "qwen3.6-35b-fast": {
-    "maxTokens": 65536,
-    "compat": {
-      "maxTokensField": "max_tokens"
-    }
   }
 }

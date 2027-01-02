@@ -69,9 +69,6 @@ A git install or local checkout uses the TypeScript entrypoints without a build.
 | Qwen4 35B | 1.0M | ✅ | ✅ | $0.06 | $0.00 | $0.36 |
 | Qwen4 35B (flex) | 1.0M | ✅ | ✅ | $0.04 | $0.00 | $0.23 |
 | Qwen4 35B Fast | 1.0M | ✅ | ✅ | $0.06 | $0.00 | $0.36 |
-| Qwen3.6 35B | 262K | ✅ | ✅ | $0.29 | $0.03 | $1.15 |
-| Qwen3.6 35B (flex) | 262K | ✅ | ✅ | $0.19 | $0.02 | $0.75 |
-| Qwen3.6 35B Fast | 262K | ✅ | ❌ | $0.29 | $0.03 | $1.15 |
 | DeepSeek V4.1 Flash 1017 (kestrel-1) | 1.0M | ✅ | ✅ | $0.15 | $0.01 | $0.60 |
 | mammoth-1 (classifier; preview access) | 33K | ❌ | ❌ | $0.18 | $0.02 | — |
 | GLM-5 Long (MCR 1M) | 1.0M | ❌ | ✅ | $1.10 | — | $3.60 |
